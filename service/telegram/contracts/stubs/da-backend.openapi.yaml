@@ -1,0 +1,206 @@
+openapi: 3.1.0
+info:
+  title: DA backend routes for OAN Bot Services (stub)
+  version: 0.3.0
+  description: |
+    Channels Specification v2.0 §6.4.5, routes R1, R4, R5 and R6. None exists in the DA
+    backend yet (ID-03); Bot Services is built against this stub. Field names are proposals
+    for the DA team; keep the stub as the contract test.
+
+    Staff link by phone (§6.5): R5 finds the people whose records hold the phone they share
+    in Telegram, and Auth sends a code to the registered mobile number when one is needed.
+    The DA backend stores nothing for linking: links are kept by Bot Services only (its
+    `staff_links` table), and Bot Services marks a link inactive itself when a chat is
+    blocked or deleted. The former R2 (store a staff link) and R3 (report unreachable
+    chat) are removed.
+
+    R6 lists staff by area for invitation waves; the OAN Campaigns app sends those
+    invitations, not the DA backend. R5 and R6 only read. R1 and R4 belong to a later
+    wave and are unchanged. The bot never sends the DA backend a farmer's chat id, phone
+    or name.
+servers:
+  - url: http://stubs:8200/da
+security:
+  - clientCredentials: []
+paths:
+  /roster:
+    post:
+      operationId: rosterForKebeles
+      summary: R1. Agents with an Effective posting and an active Development Agent grant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kebele_codes]
+              properties:
+                kebele_codes: {type: array, minItems: 1, maxItems: 200, items: {$ref: '#/components/schemas/AreaCode'}}
+      responses:
+        '200':
+          description: One entry per requested kebele. Unknown kebele gives an empty list, not an error.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [kebeles]
+                properties:
+                  kebeles:
+                    type: array
+                    items:
+                      type: object
+                      required: [kebele_code, routing_mode, agents]
+                      properties:
+                        kebele_code: {$ref: '#/components/schemas/AreaCode'}
+                        routing_mode: {type: string, enum: [specialism, kebele_inbox]}
+                        agents:
+                          type: array
+                          items: {$ref: '#/components/schemas/RosterPerson'}
+  /staff-lookup:
+    post:
+      operationId: staffLookup
+      summary: R5. Find the staff records that hold the phone shared in Telegram
+      description: |
+        The DA backend matches the phone against the registered mobile number and the
+        Telegram number of every person in its staff registers. One phone may match
+        several records (for example a Development Agent who is also a Grievance nodal
+        officer in another register), so the answer is a list with one entry per record.
+        Only active people in a position that receives work messages on Telegram are
+        listed. An empty list means not found. Auth sends any code to `mobile`, the
+        registered mobile number of the record.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [phone]
+              properties:
+                phone: {$ref: '#/components/schemas/Phone'}
+      responses:
+        '200':
+          description: Every matching record. Empty list when the phone is not found.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [matches]
+                properties:
+                  matches:
+                    type: array
+                    items:
+                      allOf:
+                        - {$ref: '#/components/schemas/Person'}
+                        - required: [register, position, role, area, mobile, preferred_language]
+  /staff-by-area:
+    get:
+      operationId: staffByArea
+      summary: R6. Staff of an area, for invitation waves (read-only)
+      description: |
+        Active people in positions that link on Telegram whose area is the given area or
+        lies inside it. Ordered by `ref`, so pages do not overlap. Used by the OAN
+        Campaigns app to send invitations; the DA backend sends none itself.
+      parameters:
+        - {name: level, in: query, required: true, schema: {type: string, enum: [region, zone, woreda, kebele]}}
+        - {name: code, in: query, required: true, schema: {$ref: '#/components/schemas/AreaCode'}}
+        - name: position
+          in: query
+          required: false
+          description: Only these positions. Repeat the parameter for several. Omitted means every position that links.
+          style: form
+          explode: true
+          schema: {type: array, items: {$ref: '#/components/schemas/Position'}}
+        - {name: page, in: query, required: false, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: page_size, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 500, default: 100}}
+      responses:
+        '200':
+          description: One page. Unknown area gives an empty list, not an error.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page, page_size, next_page]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 500
+                    items:
+                      allOf:
+                        - {$ref: '#/components/schemas/Person'}
+                        - required: [register, position, area, mobile, preferred_language]
+                  page: {type: integer, minimum: 1}
+                  page_size: {type: integer, minimum: 1, maximum: 500}
+                  next_page: {type: [integer, 'null'], minimum: 2, description: The next page number, or null on the last page}
+  /officers:
+    get:
+      operationId: officersForArea
+      summary: R4. Supervisors (woreda scope) and Executives for an area
+      parameters:
+        - {name: level, in: query, required: true, schema: {type: string, enum: [woreda, zone, region]}}
+        - {name: code, in: query, required: true, schema: {$ref: '#/components/schemas/AreaCode'}}
+      responses:
+        '200':
+          description: Officers
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [officers]
+                properties:
+                  officers:
+                    type: array
+                    items: {$ref: '#/components/schemas/RosterPerson'}
+components:
+  securitySchemes:
+    clientCredentials:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: http://stubs:8200/auth/token
+          scopes: {}
+  schemas:
+    AreaCode: {type: string, pattern: '^[A-Z0-9]{2,16}$'}
+    Phone: {type: string, pattern: '^\+251[79][0-9]{8}$', description: 'E.164 (test numbers +251900000xxx)'}
+    Position:
+      type: string
+      pattern: '^[A-Z][A-Z0-9_]{1,63}$'
+      description: |
+        Position code from the person's register. DA Registry positions that link on
+        Telegram: DEVELOPMENT_AGENT, SENIOR_DA, SUPERVISOR, EXECUTIVE_OFFICER. Other
+        registers bring their own codes, so this is not a closed list.
+    Area:
+      type: object
+      description: The person's area as Master Data codes, down to the person's level.
+      required: [level, code, region_code]
+      properties:
+        level: {type: string, enum: [kebele, woreda, zone, region]}
+        code: {$ref: '#/components/schemas/AreaCode'}
+        region_code: {$ref: '#/components/schemas/AreaCode'}
+        zone_code: {$ref: '#/components/schemas/AreaCode'}
+        woreda_code: {$ref: '#/components/schemas/AreaCode'}
+        kebele_code: {$ref: '#/components/schemas/AreaCode'}
+    Person:
+      type: object
+      description: |
+        One record in a staff register. `telegram_linked` and `telegram_id` belong to R1 and
+        R4 only (later wave); R5 and R6 never carry them, because the DA backend stores no link.
+      required: [ref, display_name]
+      properties:
+        ref: {type: string, description: da_ref (DA Registry DA-ID) or DA backend user}
+        role: {type: string, enum: [development_agent, supervisor, executive]}
+        display_name: {type: string}
+        specialisation: {type: string, enum: [CROP_PRODUCTION, LIVESTOCK, NATURAL_RESOURCES, AGRONOMY, HORTICULTURE, OTHER]}
+        register: {type: string, description: 'Register the record is in, e.g. DA; other departments get their own'}
+        position: {$ref: '#/components/schemas/Position'}
+        area: {$ref: '#/components/schemas/Area'}
+        mobile: {$ref: '#/components/schemas/Phone'}
+        preferred_language: {type: string, pattern: '^[a-z]{2,3}$', description: 'en, am, or another language code'}
+        telegram_linked: {type: boolean}
+        telegram_id: {type: integer, description: Delivery address; present only when linked (R1 and R4 only)}
+    RosterPerson:
+      description: An entry in R1 and R4 (later wave), unchanged from version 0.2.0.
+      allOf:
+        - {$ref: '#/components/schemas/Person'}
+        - required: [role, telegram_linked]

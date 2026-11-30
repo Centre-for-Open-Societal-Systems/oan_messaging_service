@@ -1,6 +1,7 @@
 # Same checks as the OAN Frappe apps (oan_auth_service). CI runs them through the shared
 # Linters workflow, together with Semgrep and pip-audit.
-exclude: 'node_modules|.git'
+# service/ is the former standalone service, kept only as a reference until its bot features move into the app.
+exclude: 'node_modules|.git|^service/'
 default_stages: [pre-commit]
 fail_fast: false
 
