@@ -19,31 +19,24 @@
   "reference_doctype",
   "reference_name",
   "event",
-  "desk_status",
+  "status",
   "needs_attention",
   "language",
-  "oan_section",
-  "delivery_id",
+  "message_section",
+  "channel",
   "recipient",
   "text",
+  "reply_markup",
   "source_reference",
   "purpose",
   "expires_at",
-  "first_submitted_at",
-  "state",
   "attempts",
   "next_attempt_at",
-  "col_oan",
-  "oan_message_id",
-  "oan_status",
-  "oan_failure_code",
-  "oan_provider_status",
-  "oan_final",
-  "polls",
-  "next_poll_at",
-  "poll_deadline",
-  "poll_complete",
-  "error_code"
+  "provider_column",
+  "provider_message_id",
+  "provider_status",
+  "failure_code",
+  "delivered_at"
  ],
  "fields": [
   {
@@ -73,10 +66,10 @@
    "read_only": 1
   },
   {
-   "fieldname": "desk_status",
+   "fieldname": "status",
    "fieldtype": "Select",
    "label": "Status",
-   "options": "Queued\nSubmitted\nFailed",
+   "options": "Queued\nSent\nDelivered\nFailed\nUnknown",
    "default": "Queued",
    "in_list_view": 1,
    "in_standard_filter": 1,
@@ -96,28 +89,35 @@
    "read_only": 1
   },
   {
-   "fieldname": "oan_section",
+   "fieldname": "message_section",
    "fieldtype": "Section Break",
-   "label": "Delivery"
+   "label": "Message"
   },
   {
-   "fieldname": "delivery_id",
-   "fieldtype": "Data",
-   "label": "Delivery ID (Idempotency-Key)",
-   "unique": 1,
-   "reqd": 1,
+   "fieldname": "channel",
+   "fieldtype": "Select",
+   "label": "Channel",
+   "options": "SMS\nTelegram",
+   "default": "SMS",
    "read_only": 1
   },
   {
    "fieldname": "recipient",
    "fieldtype": "Data",
-   "label": "Recipient",
+   "label": "Recipient (number or chat ID)",
    "read_only": 1
   },
   {
    "fieldname": "text",
    "fieldtype": "Small Text",
-   "label": "Message",
+   "label": "Text",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reply_markup",
+   "fieldtype": "Code",
+   "options": "JSON",
+   "label": "Reply Markup",
    "read_only": 1
   },
   {
@@ -128,104 +128,56 @@
   },
   {
    "fieldname": "purpose",
-   "fieldtype": "Data",
+   "fieldtype": "Select",
    "label": "Purpose",
+   "options": "transactional\nalert\nbroadcast",
    "read_only": 1
   },
   {
    "fieldname": "expires_at",
-   "fieldtype": "Data",
-   "label": "Expires At (UTC)",
-   "read_only": 1
-  },
-  {
-   "fieldname": "first_submitted_at",
-   "fieldtype": "Data",
-   "label": "First Submitted At (UTC)",
-   "read_only": 1
-  },
-  {
-   "fieldname": "state",
-   "fieldtype": "Data",
-   "label": "Outbox State",
-   "in_standard_filter": 1,
+   "fieldtype": "Datetime",
+   "label": "Expires At",
    "read_only": 1
   },
   {
    "fieldname": "attempts",
    "fieldtype": "Int",
-   "label": "Dispatch Runs",
+   "label": "Attempts",
    "read_only": 1
   },
   {
    "fieldname": "next_attempt_at",
-   "fieldtype": "Data",
-   "label": "Next Attempt At (UTC)",
+   "fieldtype": "Datetime",
+   "label": "Next Attempt At",
    "read_only": 1
   },
   {
-   "fieldname": "col_oan",
+   "fieldname": "provider_column",
    "fieldtype": "Column Break"
   },
   {
-   "fieldname": "oan_message_id",
+   "fieldname": "provider_message_id",
    "fieldtype": "Data",
-   "label": "OAN Message ID",
+   "label": "Provider Message ID",
+   "search_index": 1,
    "read_only": 1
   },
   {
-   "fieldname": "oan_status",
+   "fieldname": "provider_status",
    "fieldtype": "Data",
-   "label": "OAN Status",
-   "in_list_view": 1,
+   "label": "Provider Status",
    "read_only": 1
   },
   {
-   "fieldname": "oan_failure_code",
+   "fieldname": "failure_code",
    "fieldtype": "Data",
-   "label": "OAN Failure Code",
+   "label": "Failure Code",
    "read_only": 1
   },
   {
-   "fieldname": "oan_provider_status",
-   "fieldtype": "Data",
-   "label": "OAN Provider Status",
-   "read_only": 1
-  },
-  {
-   "fieldname": "oan_final",
-   "fieldtype": "Check",
-   "label": "OAN Final",
-   "read_only": 1
-  },
-  {
-   "fieldname": "polls",
-   "fieldtype": "Int",
-   "label": "Status Polls",
-   "read_only": 1
-  },
-  {
-   "fieldname": "next_poll_at",
-   "fieldtype": "Data",
-   "label": "Next Poll At (UTC)",
-   "read_only": 1
-  },
-  {
-   "fieldname": "poll_deadline",
-   "fieldtype": "Data",
-   "label": "Poll Deadline (UTC)",
-   "read_only": 1
-  },
-  {
-   "fieldname": "poll_complete",
-   "fieldtype": "Check",
-   "label": "Polling Complete",
-   "read_only": 1
-  },
-  {
-   "fieldname": "error_code",
-   "fieldtype": "Data",
-   "label": "Error Code",
+   "fieldname": "delivered_at",
+   "fieldtype": "Datetime",
+   "label": "Delivered At",
    "read_only": 1
   }
  ],
@@ -239,5 +191,5 @@
    "role": "System Manager"
   }
  ],
- "description": "Outbox of messages sent through the OAN Messaging Service. One row per intended message; delivery_id is the Idempotency-Key. Rows are never deleted."
+ "description": "Outbox of messages sent to the 8028 SMS gateway and the Telegram Bot API. One row per intended message. Rows are never deleted."
 }

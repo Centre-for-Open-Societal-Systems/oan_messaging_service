@@ -1,73 +1,98 @@
-"""Public API for caller apps: queue one SMS through the OAN Messaging Service.
+"""Public API of the messaging app.
 
-    from oan_messaging_service.api import queue_sms
-
-    queue_sms(
-        recipient=doc.phone_number,
-        text=rendered_text,                       # one SMS part unless max_parts says more
-        purpose="transactional",                  # transactional | alert | broadcast
-        source_reference=f"a2c:{doc.name}:application_submitted",
-        reference_doctype=doc.doctype, reference_name=doc.name,
-        event="application_submitted",
-        expires_at=None,                          # aware datetime; required for otp
-    )
-
-Call it inside the business transaction. It inserts one **OAN Message** row (its random
-``delivery_id`` is the Idempotency-Key) and schedules dispatch **after commit**, so a
-rolled-back business change sends nothing. It never calls OAN itself and never raises
-because of messaging: when the connector is disabled or the message is invalid it
-returns ``None`` and records why in the Error Log, so a business action is never
-blocked by an SMS.
+* ``queue_sms`` and ``queue_telegram``: queue one message from a caller's business event. Never raise.
+* ``messages_for``: delivery state of every message about one business record.
+* ``sms_status``: the 8028 delivery callback (guest endpoint, checked by a shared secret).
 """
 
 from __future__ import annotations
 
+import hmac
+import json
 import re
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import frappe
+from frappe.utils import get_datetime, get_system_timezone, now_datetime
 
-from .outbox import DOCTYPE, enabled, recipient_pattern, record_for_insert
-from .sms import MAX_PARTS, clean_mobile, sms_parts
-from .vendor.outbox_dispatch import OutboxRow
+from .gateways.sms8028 import EAT
+from .outbox import DOCTYPE, enabled, settings
+from .sms import clean_mobile, fits_one_sms
 
 # OTPs are never queued here: the outbox stores the text, and an OTP must not be stored.
-# OTP senders send at once with the OAN client (see the handoff guide "OTP senders").
-# broadcast: OAN accepts it once its broadcast_enabled setting is on (SMS-03); until then
-# OAN refuses it (purpose_not_permitted) and the row shows the refusal.
+# OTP senders use the ``send_sms`` hook, which sends at once and stores nothing.
 PURPOSES = frozenset({"transactional", "alert", "broadcast"})
 _SOURCE_REF = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+#: What 8028 reports in its delivery callbacks, as an OAN Message status.
+_CALLBACK_STATUS = {"delivered": "Delivered", "rejected": "Failed"}
 
 
-class InvalidMessage(ValueError):
-	pass
+def _log(message: str) -> None:
+	try:
+		frappe.log_error(message, "OAN Messaging")
+	except Exception:  # logging must not raise either
+		pass
 
 
-def validate(
-	recipient: str,
-	text: str,
-	purpose: str,
-	source_reference: str,
-	expires_at: datetime | None,
-	max_parts: int = 1,
-) -> None:
-	if not 1 <= max_parts <= MAX_PARTS:
-		raise InvalidMessage(f"max_parts must be 1 to {MAX_PARTS}")
-	if not recipient or not recipient.strip():
-		raise InvalidMessage("recipient is empty")
-	if clean_mobile(recipient, recipient_pattern()) is None:
-		raise InvalidMessage("recipient is not a valid mobile number for this site")
+def _insert(channel: str, recipient: str, text: str, expires_at, problem: str | None, **fields) -> str | None:
+	"""Insert one queued row and schedule its dispatch; returns its name, or None.
+
+	``problem`` is the caller's validation failure, logged here with the context. Never raises.
+	"""
+	context = f"{fields.get('reference_doctype')} {fields.get('reference_name')} {fields.get('event')}"
+	savepoint = "oan_queue_message"
+	try:
+		if expires_at is not None:
+			expires_at = get_datetime(expires_at)
+			if expires_at.tzinfo is not None:
+				expires_at = expires_at.astimezone(ZoneInfo(get_system_timezone())).replace(tzinfo=None)
+			if expires_at <= now_datetime():
+				problem = problem or "already expired"
+		if problem:
+			_log(f"{channel} message not queued ({context}): {problem}")
+			return None
+		doc = frappe.get_doc(
+			{
+				"doctype": DOCTYPE,
+				"channel": channel,
+				"recipient": recipient,
+				"text": text,
+				"expires_at": expires_at,
+				"status": "Queued",
+				**fields,
+			}
+		)
+		# The reference is informational: it may be a record created in this same
+		# transaction, or one a caller deletes later. Never fail the message on it.
+		doc.flags.ignore_links = True
+		frappe.db.savepoint(savepoint)
+		try:
+			doc.insert(ignore_permissions=True)
+		except Exception:
+			frappe.db.rollback(save_point=savepoint)
+			raise
+		try:
+			frappe.enqueue(
+				"oan_messaging_service.outbox.dispatch_queued", queue="short", enqueue_after_commit=True
+			)
+		except Exception as exc:  # the one-minute sweep still dispatches the row
+			_log(f"{channel} message queued but not enqueued ({doc.name}): {type(exc).__name__}")
+		return doc.name
+	except Exception as exc:  # never break the caller's business action
+		_log(f"{channel} message not queued ({context}): {type(exc).__name__}")
+		return None
+
+
+def _purpose_problem(purpose: str, source_reference: str) -> str | None:
 	if purpose == "otp":
-		raise InvalidMessage("otp is not queued through the outbox; send it at once with the OAN client")
+		return "otp is not queued through the outbox; use the send_sms hook"
 	if purpose not in PURPOSES:
-		raise InvalidMessage(f"purpose must be one of {sorted(PURPOSES)}")
-	if not text or sms_parts(text) > max_parts:
-		raise InvalidMessage(f"text is empty or longer than {max_parts} SMS part(s)")
+		return f"purpose must be one of {sorted(PURPOSES)}"
 	if not _SOURCE_REF.fullmatch(source_reference or ""):
-		raise InvalidMessage("source_reference must match [A-Za-z0-9._:-]{1,128}")
-	if expires_at is not None and expires_at.tzinfo is None:
-		raise InvalidMessage("expires_at must be timezone-aware")
+		return "source_reference must match [A-Za-z0-9._:-]{1,128}"
+	return None
 
 
 def queue_sms(
@@ -81,104 +106,90 @@ def queue_sms(
 	event: str | None = None,
 	language: str | None = None,
 	expires_at: datetime | None = None,
-	max_parts: int = 1,
 ) -> str | None:
 	"""Queue one SMS; returns the OAN Message name, or None (disabled, invalid or failed).
 
-	``max_parts``: one SMS part by default (every module notice is designed to fit one).
-	A caller that sends longer texts on purpose, such as DA broadcasts, passes up to
-	``sms.MAX_PARTS`` (3); each part is charged. Never raises: any failure is logged and
-	the caller's business action goes on.
+	The text must fit one SMS part. ``expires_at`` (a datetime, in the site's time zone unless
+	it is timezone-aware) drops the message if it cannot be sent by then. Never raises: any
+	failure is logged and the caller's business action goes on.
 	"""
 	try:
-		return _queue_sms(
-			recipient=recipient,
-			text=text,
+		if not enabled("SMS"):
+			return None
+		phone = clean_mobile(recipient)
+		problem = (
+			"recipient is not a valid mobile number"
+			if phone is None
+			else _purpose_problem(purpose, source_reference)
+			or ("text is empty or longer than one SMS part" if not text or not fits_one_sms(text) else None)
+		)
+		return _insert(
+			"SMS",
+			phone,
+			text,
+			expires_at,
+			problem,
 			purpose=purpose,
 			source_reference=source_reference,
 			reference_doctype=reference_doctype,
 			reference_name=reference_name,
 			event=event,
 			language=language,
-			expires_at=expires_at,
-			max_parts=max_parts,
 		)
 	except Exception as exc:  # never break the caller's business action
-		_log(f"OAN SMS not queued ({reference_doctype} {reference_name} {event}): {type(exc).__name__}")
+		_log(f"SMS not queued ({reference_doctype} {reference_name} {event}): {type(exc).__name__}")
 		return None
 
 
-def _log(message: str) -> None:
-	try:
-		frappe.log_error(message, "OAN Messaging")
-	except Exception:  # logging must not raise either
-		pass
-
-
-def _queue_sms(
+def queue_telegram(
 	*,
-	recipient,
-	text,
-	purpose,
-	source_reference,
-	reference_doctype,
-	reference_name,
-	event,
-	language,
-	expires_at,
-	max_parts,
+	chat_id: int | str | None,
+	text: str,
+	purpose: str,
+	source_reference: str,
+	reply_markup: dict | None = None,
+	reference_doctype: str | None = None,
+	reference_name: str | None = None,
+	event: str | None = None,
+	language: str | None = None,
+	expires_at: datetime | None = None,
 ) -> str | None:
-	if not enabled():
-		return None
+	"""Queue one Telegram message to a chat that has started the bot; same contract as ``queue_sms``.
+
+	The text is at most 4096 UTF-16 units. ``reply_markup`` is a Bot API reply markup object
+	(for example a custom keyboard), sent as it is. Telegram never reports delivery, so a sent
+	message stays _Sent_.
+	"""
 	try:
-		validate(recipient or "", text, purpose, source_reference, expires_at, max_parts)
-	except InvalidMessage as exc:
-		_log(f"OAN SMS not queued ({reference_doctype} {reference_name} {event}): {exc}")
-		return None
-	now = datetime.now(UTC)
-	if expires_at is not None and expires_at <= now:
-		_log(f"OAN SMS not queued ({reference_name} {event}): already expired")
-		return None
-	row = OutboxRow(
-		delivery_id="",  # set by OAN Message.before_insert (UUID4)
-		recipient=clean_mobile(recipient, recipient_pattern()),
-		text=text,
-		source_reference=source_reference,
-		purpose=purpose,
-		expires_at=expires_at,
-		first_submitted_at=now,
-	)
-	values: dict[str, Any] = record_for_insert(row)
-	values.update(
-		{
-			"doctype": DOCTYPE,
-			"reference_doctype": reference_doctype,
-			"reference_name": reference_name,
-			"event": event,
-			"language": language,
-			"desk_status": "Queued",
-		}
-	)
-	values.pop("delivery_id")
-	doc = frappe.get_doc(values)
-	# The reference is informational: it may be a record created in this same
-	# transaction, or one a caller deletes later. Never fail the message on it.
-	doc.flags.ignore_links = True
-	savepoint = "oan_queue_sms"
-	frappe.db.savepoint(savepoint)
-	try:
-		doc.insert(ignore_permissions=True)
-	except Exception as exc:  # never break the caller's business action
-		frappe.db.rollback(save_point=savepoint)
-		_log(f"OAN SMS not queued ({reference_doctype} {reference_name} {event}): {type(exc).__name__}")
-		return None
-	try:
-		frappe.enqueue(
-			"oan_messaging_service.outbox.dispatch_queued", queue="short", enqueue_after_commit=True
+		if not enabled("Telegram"):
+			return None
+		problem = (
+			"chat_id is not a number"
+			if not str(chat_id or "").lstrip("-").isdigit()
+			else _purpose_problem(purpose, source_reference)
+			or (
+				"text is empty or too long" if not text or len(text.encode("utf-16-le")) // 2 > 4096 else None
+			)
 		)
-	except Exception as exc:  # the one-minute sweep still dispatches the row
-		_log(f"OAN SMS queued but not enqueued ({doc.name}): {type(exc).__name__}")
-	return doc.name
+		return _insert(
+			"Telegram",
+			str(chat_id),
+			text,
+			expires_at,
+			problem,
+			purpose=purpose,
+			source_reference=source_reference,
+			reply_markup=json.dumps(reply_markup) if reply_markup else None,
+			reference_doctype=reference_doctype,
+			reference_name=reference_name,
+			event=event,
+			language=language,
+		)
+	except Exception as exc:  # never break the caller's business action
+		_log(
+			f"Telegram message not queued ({reference_doctype} {reference_name} {event}): {type(exc).__name__}"
+		)
+		return None
 
 
 def messages_for(reference_doctype: str, reference_name: str) -> list[dict[str, Any]]:
@@ -186,6 +197,49 @@ def messages_for(reference_doctype: str, reference_name: str) -> list[dict[str, 
 	return frappe.get_all(
 		DOCTYPE,
 		filters={"reference_doctype": reference_doctype, "reference_name": reference_name},
-		fields=["name", "event", "desk_status", "oan_status", "needs_attention", "creation"],
-		order_by="creation asc",
+		fields=["name", "event", "status", "provider_status", "needs_attention", "creation"],
+		order_by="creation asc, name asc",
 	)
+
+
+# Guest on purpose: 8028 calls it. The shared callback secret is checked first thing in the method.
+# nosemgrep: frappe-semgrep-rules.rules.security.guest-whitelisted-method
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def sms_status() -> None:
+	"""8028 delivery callback: ``{"clientSecret", "sms_id", "phone_number", "status", "event_time"}``.
+
+	The shared secret is checked here, in constant time. Mutual TLS is the gateway's job: expose
+	this method only behind a listener that requires 8028's client certificate, at the path
+	registered with 8028. Answers ``{"success": true}`` once the update is stored (any other
+	answer makes 8028 stop sending updates); a storage failure raises, so 8028 sends the update again.
+	A callback for an unknown ``sms_id`` is acknowledged and dropped. ``Delivered`` is final and
+	is never overwritten by a later or duplicate callback.
+	"""
+	body = frappe.request.get_json(silent=True)
+	cfg = settings()
+	given = body.get("clientSecret") if isinstance(body, dict) else None
+	# The current secret and, while it is being rotated, the previous one.
+	known = [x for x in (cfg["callback_secret"], cfg["callback_secret_previous"]) if x]
+	if not isinstance(given, str) or not any(hmac.compare_digest(given.encode(), x.encode()) for x in known):
+		frappe.throw(frappe._("Not permitted"), frappe.AuthenticationError)
+	sms_id = str(body.get("sms_id") or "")
+	reported = str(body.get("status") or "").strip()
+	name = frappe.db.get_value(DOCTYPE, {"provider_message_id": sms_id, "status": ("!=", "Delivered")})
+	if sms_id and name:
+		new = _CALLBACK_STATUS.get(reported.lower())
+		updates: dict[str, Any] = {"provider_status": reported[:64]}
+		if new == "Delivered":
+			# event_time is in East Africa Time, like pushdatetime.
+			event_time = get_datetime(body.get("event_time"))
+			delivered = (
+				event_time.replace(tzinfo=EAT)
+				.astimezone(ZoneInfo(get_system_timezone()))
+				.replace(tzinfo=None)
+				if event_time
+				else now_datetime()
+			)
+			updates.update(status="Delivered", delivered_at=delivered)
+		elif new == "Failed":
+			updates.update(status="Failed", failure_code="carrier_rejected")
+		frappe.db.set_value(DOCTYPE, name, updates)
+	frappe.response.update({"success": True})

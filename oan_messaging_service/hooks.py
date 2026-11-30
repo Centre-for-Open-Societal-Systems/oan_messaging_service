@@ -1,7 +1,7 @@
 app_name = "oan_messaging_service"
 app_title = "OAN Messaging Service"
 app_publisher = "OpenAgriNet"
-app_description = "Send SMS through the OAN Messaging Service: outbox, dispatch and status polling"
+app_description = "Send SMS through the 8028 gateway: outbox, dispatch and delivery receipts"
 app_email = "admin@openagrinet.org"
 app_license = "MIT"
 
@@ -15,12 +15,9 @@ app_license = "MIT"
 
 scheduler_events = {
 	"cron": {
-		# Safety-net dispatch (the normal path is enqueue_after_commit) and status polling.
-		# Both are no-ops until OAN Messaging Settings is enabled and configured.
-		"* * * * *": [
-			"oan_messaging_service.outbox.dispatch_queued",
-			"oan_messaging_service.outbox.poll_statuses",
-		],
+		# Safety-net dispatch (the normal path is enqueue_after_commit). A no-op until
+		# OAN Messaging Settings is enabled and configured.
+		"* * * * *": ["oan_messaging_service.outbox.dispatch_queued"],
 	},
 	# Privacy: clear text and mask recipients of finished rows after the retention period.
 	"daily": ["oan_messaging_service.outbox.purge_content"],
