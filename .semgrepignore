@@ -2,3 +2,5 @@
 node_modules/
 .git/
 ci/
+# service/ is the former standalone service, kept only as a reference; it was never linted against the Frappe rules.
+service/
