@@ -26,6 +26,7 @@ from frappe.query_builder.functions import IfNull
 from frappe.utils import add_to_date, cint, now_datetime
 
 from .gateways import sms8028, telegram
+from .sms import is_recipient_allowed
 
 DOCTYPE = "OAN Message"
 SETTINGS = "OAN Messaging Settings"
@@ -49,6 +50,10 @@ def settings() -> dict[str, Any]:
 		values[field] = frappe.conf.get(f"oan_messaging_{field}") or doc.get_password(
 			field, raise_exception=False
 		)
+	# Use `is not None` so explicit 0 / "" in site_config overrides a truthy DB value.
+	for field in ("send_to_all_numbers", "allowed_recipients"):
+		conf_val = frappe.conf.get(f"oan_messaging_{field}")
+		values[field] = conf_val if conf_val is not None else doc.get(field)
 	values["max_attempts"] = max(1, cint(doc.get("max_attempts")) or 3)
 	return values
 
@@ -97,6 +102,8 @@ def dispatch_queued(limit: int = 50) -> int:
 		attempts = cint(row.attempts) + 1
 		if row.expires_at and row.expires_at <= now_datetime():
 			update = {"status": "Failed", "failure_code": "expired_before_send"}
+		elif row.channel != "Telegram" and not is_recipient_allowed(row.recipient, cfg):
+			update = {"status": "Failed", "failure_code": "recipient_not_allowed"}
 		else:
 			if row.channel == "Telegram":
 				markup = json.loads(row.reply_markup) if row.reply_markup else None
