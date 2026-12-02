@@ -32,7 +32,7 @@ import frappe
 
 from .gateways import sms8028
 from .outbox import enabled, mask_recipient, settings
-from .sms import clean_mobile, fits_one_sms
+from .sms import clean_mobile, fits_one_sms, is_recipient_allowed
 
 SMS_LOG = "SMS Log"
 SENDER = "8028"
@@ -72,13 +72,19 @@ def send_sms(
 	failures: list[str] = []
 	for recipient in recipients:
 		phone = clean_mobile(recipient)
-		result = sms8028.send(cfg, phone, text) if phone else None
-		if result is not None and result.outcome == "sent":
-			accepted.append(recipient)
-			continue
-		failures.append(result.failure_code or result.outcome if result else "invalid_recipient")
+		if phone is None:
+			failure = "invalid_recipient"
+		elif not is_recipient_allowed(phone, cfg):
+			failure = "recipient_not_allowed"
+		else:
+			result = sms8028.send(cfg, phone, text)
+			if result.outcome == "sent":
+				accepted.append(recipient)
+				continue
+			failure = result.failure_code or result.outcome
+		failures.append(failure)
 		# Status and failure code only: never a number, the text or a credential.
-		_log(f"SMS through the send_sms hook not sent: {result.outcome if result else 'invalid_recipient'}")
+		_log(f"SMS through the send_sms hook not sent: {failure}")
 
 	if accepted:
 		_write_sms_log(sender_name, recipients, accepted)

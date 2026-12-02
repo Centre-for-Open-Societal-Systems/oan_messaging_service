@@ -23,6 +23,8 @@
   "ca_cert",
   "callback_secret",
   "callback_secret_previous",
+  "send_to_all_numbers",
+  "allowed_recipients",
   "telegram_section",
   "telegram_bot_token",
   "telegram_api_url",
@@ -77,6 +79,20 @@
    "fieldtype": "Password",
    "label": "Previous Callback Secret",
    "description": "Accepted as well while the callback secret is being rotated; clear it afterwards."
+  },
+  {
+   "fieldname": "send_to_all_numbers",
+   "fieldtype": "Check",
+   "label": "Send to All Numbers",
+   "default": "0",
+   "description": "Off: only numbers in Allowed Recipients are sent. On: send to all valid numbers (production). site_config oan_messaging_send_to_all_numbers overrides it."
+  },
+  {
+   "fieldname": "allowed_recipients",
+   "fieldtype": "Small Text",
+   "label": "Allowed Recipients",
+   "depends_on": "eval:!doc.send_to_all_numbers",
+   "description": "Comma or newline-separated mobile numbers allowed when Send to All Numbers is off. Empty blocks all SMS. site_config oan_messaging_allowed_recipients overrides it."
   },
   {
    "fieldname": "telegram_section",

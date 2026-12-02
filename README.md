@@ -80,6 +80,8 @@ and `OAN_MESSAGING_TELEGRAM_BOT_TOKEN`).
 | `client_key`                                  | Its private key, as PEM text. Stored encrypted.                                                                                                                                 |
 | `ca_cert`                                     | Optional CA for 8028's server certificate, as PEM text.                                                                                                                         |
 | `callback_secret`, `callback_secret_previous` | What 8028 sends as `clientSecret` in delivery callbacks. While you rotate it, put the old value in `callback_secret_previous` so no update is refused, and clear it afterwards. |
+| `send_to_all_numbers`                         | Off by default: only numbers in `allowed_recipients` are sent (empty blocks all SMS). Set to `1` in production to send to all valid numbers.                                    |
+| `allowed_recipients`                          | Comma or newline-separated mobile numbers allowed when `send_to_all_numbers` is off.                                                                                            |
 | `telegram_bot_token`                          | The bot's token from BotFather. Telegram is off until it is set. Stored encrypted.                                                                                              |
 | `telegram_api_url`                            | `https://api.telegram.org`; only change it for a local Bot API server.                                                                                                          |
 

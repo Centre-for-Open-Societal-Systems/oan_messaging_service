@@ -19,7 +19,7 @@ from frappe.utils import get_datetime, get_system_timezone, now_datetime
 
 from .gateways.sms8028 import EAT
 from .outbox import DOCTYPE, enabled, settings
-from .sms import clean_mobile, fits_one_sms
+from .sms import clean_mobile, fits_one_sms, is_recipient_allowed
 
 # OTPs are never queued here: the outbox stores the text, and an OTP must not be stored.
 # OTP senders use the ``send_sms`` hook, which sends at once and stores nothing.
@@ -120,7 +120,12 @@ def queue_sms(
 		problem = (
 			"recipient is not a valid mobile number"
 			if phone is None
-			else _purpose_problem(purpose, source_reference)
+			else (
+				"recipient is not in allowed_recipients"
+				if not is_recipient_allowed(phone, settings())
+				else None
+			)
+			or _purpose_problem(purpose, source_reference)
 			or ("text is empty or longer than one SMS part" if not text or not fits_one_sms(text) else None)
 		)
 		return _insert(
