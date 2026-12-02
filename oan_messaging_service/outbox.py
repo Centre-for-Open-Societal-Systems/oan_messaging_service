@@ -10,9 +10,8 @@
 * ``purge_content`` (daily) clears the text and masks the recipient of finished rows once
   they are older than ``content_retention_days`` (default 7).
 
-Configuration: **OAN Messaging Settings**. ``site_config.json`` keys ``oan_messaging_<field>``
-(``enabled``, ``base_url``, ``client_secret``, ``client_cert``, ``client_key``, ``ca_cert``,
-``callback_secret``, ``callback_secret_previous``, ``telegram_bot_token``, ``telegram_api_url``) override it, so a deployment can inject secrets from its secret store.
+Configuration: **OAN Messaging Settings** (synced from environment variables on deploy by
+``site_settings.sync_settings``).
 """
 
 from __future__ import annotations
@@ -43,17 +42,19 @@ PASSWORDS = (
 def settings() -> dict[str, Any]:
 	doc = frappe.get_cached_doc(SETTINGS)
 	values = {
-		field: frappe.conf.get(f"oan_messaging_{field}") or doc.get(field)
-		for field in ("enabled", "base_url", "client_cert", "ca_cert", "telegram_api_url")
+		field: doc.get(field)
+		for field in (
+			"enabled",
+			"base_url",
+			"client_cert",
+			"ca_cert",
+			"telegram_api_url",
+			"send_to_all_numbers",
+			"allowed_recipients",
+		)
 	}
 	for field in PASSWORDS:
-		values[field] = frappe.conf.get(f"oan_messaging_{field}") or doc.get_password(
-			field, raise_exception=False
-		)
-	# Use `is not None` so explicit 0 / "" in site_config overrides a truthy DB value.
-	for field in ("send_to_all_numbers", "allowed_recipients"):
-		conf_val = frappe.conf.get(f"oan_messaging_{field}")
-		values[field] = conf_val if conf_val is not None else doc.get(field)
+		values[field] = doc.get_password(field, raise_exception=False)
 	values["max_attempts"] = max(1, cint(doc.get("max_attempts")) or 3)
 	return values
 
@@ -134,9 +135,7 @@ def purge_content(limit: int = 500) -> int:
 	Runs whether or not the gateway is enabled (privacy). Queued rows keep their content.
 	Returns the number of rows purged. The scheduler commits when the job ends.
 	"""
-	days = frappe.conf.get("oan_messaging_content_retention_days")
-	if days is None:
-		days = frappe.db.get_single_value(SETTINGS, "content_retention_days")
+	days = frappe.db.get_single_value(SETTINGS, "content_retention_days")
 	m = frappe.qb.DocType(DOCTYPE)
 	rows = (
 		frappe.qb.from_(m)

@@ -42,25 +42,25 @@
    "fieldtype": "Data",
    "label": "8028 Base URL",
    "default": "https://8028.et:3400/sms-api/v1",
-   "description": "https URL of the 8028 SMS API, no query. site_config oan_messaging_base_url overrides it."
+   "description": "https URL of the 8028 SMS API, no query."
   },
   {
    "fieldname": "client_secret",
    "fieldtype": "Password",
    "label": "Client Secret",
-   "description": "Issued by 8028. site_config oan_messaging_client_secret overrides it."
+   "description": "Issued by 8028."
   },
   {
    "fieldname": "client_cert",
    "fieldtype": "Long Text",
    "label": "Client Certificate (PEM)",
-   "description": "The certificate 8028 registered, as PEM text. Paste it here or set it through the API. site_config oan_messaging_client_cert overrides it."
+   "description": "The certificate 8028 registered, as PEM text. Paste it here or set it through the API."
   },
   {
    "fieldname": "client_key",
    "fieldtype": "Password",
    "label": "Client Private Key (PEM)",
-   "description": "The private key of that certificate, as PEM text. It is stored encrypted. site_config oan_messaging_client_key overrides it."
+   "description": "The private key of that certificate, as PEM text. It is stored encrypted."
   },
   {
    "fieldname": "ca_cert",
@@ -72,7 +72,7 @@
    "fieldname": "callback_secret",
    "fieldtype": "Password",
    "label": "Callback Secret",
-   "description": "8028 sends it as clientSecret in every delivery callback. site_config oan_messaging_callback_secret overrides it."
+   "description": "8028 sends it as clientSecret in every delivery callback."
   },
   {
    "fieldname": "callback_secret_previous",
@@ -85,14 +85,14 @@
    "fieldtype": "Check",
    "label": "Send to All Numbers",
    "default": "0",
-   "description": "Off: only numbers in Allowed Recipients are sent. On: send to all valid numbers (production). site_config oan_messaging_send_to_all_numbers overrides it."
+   "description": "Off: only numbers in Allowed Recipients are sent. On: send to all valid numbers (production)."
   },
   {
    "fieldname": "allowed_recipients",
    "fieldtype": "Small Text",
    "label": "Allowed Recipients",
    "depends_on": "eval:!doc.send_to_all_numbers",
-   "description": "Comma or newline-separated mobile numbers allowed when Send to All Numbers is off. Empty blocks all SMS. site_config oan_messaging_allowed_recipients overrides it."
+   "description": "Comma or newline-separated mobile numbers allowed when Send to All Numbers is off. Empty blocks all SMS."
   },
   {
    "fieldname": "telegram_section",
@@ -103,14 +103,14 @@
    "fieldname": "telegram_bot_token",
    "fieldtype": "Password",
    "label": "Bot Token",
-   "description": "From BotFather. site_config oan_messaging_telegram_bot_token overrides it."
+   "description": "From BotFather."
   },
   {
    "fieldname": "telegram_api_url",
    "fieldtype": "Data",
    "label": "Bot API URL",
    "default": "https://api.telegram.org",
-   "description": "Only change it for a local Bot API server. site_config oan_messaging_telegram_api_url overrides it."
+   "description": "Only change it for a local Bot API server."
   },
   {
    "fieldname": "max_attempts",
