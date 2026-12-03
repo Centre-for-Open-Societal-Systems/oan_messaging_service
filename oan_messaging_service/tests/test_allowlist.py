@@ -41,7 +41,7 @@ class TestAllowlist(unittest.TestCase):
 			)
 			self.assertTrue(sms.is_recipient_allowed("+251911223344", {"send_to_all_numbers": 1}))
 
-	def test_settings_site_config_zero_overrides_db_one(self):
+	def test_settings_reads_db_values_without_site_config_override(self):
 		fake_doc = SimpleNamespace(
 			get=lambda f: 1 if f == "send_to_all_numbers" else "0911223344",
 			get_password=lambda *a, **kw: "secret",
@@ -52,8 +52,8 @@ class TestAllowlist(unittest.TestCase):
 			patch.object(frappe, "conf", fake_conf),
 		):
 			cfg = outbox.settings()
-		self.assertEqual(cfg["send_to_all_numbers"], 0)
-		self.assertEqual(cfg["allowed_recipients"], "")
+		self.assertEqual(cfg["send_to_all_numbers"], 1)
+		self.assertEqual(cfg["allowed_recipients"], "0911223344")
 
 	def test_sms_hook_blocks_unlisted_and_sends_listed(self):
 		p1, p2 = _mock_ethiopia()

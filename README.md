@@ -69,7 +69,6 @@ Set **OAN Messaging Settings** in the desk, or from the environment on every dep
 `oan_messaging_service.site_settings.sync_settings` (`OAN_MESSAGING_SETTINGS` as a JSON map of
 field names, plus `OAN_MESSAGING_CLIENT_SECRET`, `OAN_MESSAGING_CLIENT_KEY`, `OAN_MESSAGING_CALLBACK_SECRET`
 and `OAN_MESSAGING_TELEGRAM_BOT_TOKEN`).
-`site_config.json` keys `oan_messaging_<field>` override the settings.
 
 | Field                                         | Meaning                                                                                                                                                                         |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
