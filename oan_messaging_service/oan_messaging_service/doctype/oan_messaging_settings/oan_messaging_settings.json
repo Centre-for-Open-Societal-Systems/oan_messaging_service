@@ -41,7 +41,6 @@
    "fieldname": "base_url",
    "fieldtype": "Data",
    "label": "8028 Base URL",
-   "default": "https://8028.et:3400/sms-api/v1",
    "description": "https URL of the 8028 SMS API, no query."
   },
   {

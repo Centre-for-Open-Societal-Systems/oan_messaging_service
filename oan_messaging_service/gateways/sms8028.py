@@ -36,7 +36,6 @@ from urllib3.exceptions import NewConnectionError
 from . import Result, tls_files
 from . import result as _result
 
-DEFAULT_BASE_URL = "https://8028.et:3400/sms-api/v1"
 #: 8028 reads ``pushdatetime`` in East Africa Time, which has no daylight saving.
 EAT = timezone(timedelta(hours=3), "EAT")
 _SMS_ID = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
