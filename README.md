@@ -98,11 +98,11 @@ gateway's job: expose the method only behind a listener that requires 8028's cli
 
 ## Branches, environments and promotion
 
-| Branch | Purpose | Deploys to |
-| --- | --- | --- |
-| `develop` | Integration branch. Every change is a pull request into `develop`. | New Dev |
-| `staging` | What runs on staging. Changes only through a promotion pull request. | staging |
-| `main` | Released code; release tags are cut here. | (release) |
+| Branch    | Purpose                                                              | Deploys to |
+| --------- | -------------------------------------------------------------------- | ---------- |
+| `develop` | Integration branch. Every change is a pull request into `develop`.   | New Dev    |
+| `staging` | What runs on staging. Changes only through a promotion pull request. | staging    |
+| `main`    | Released code; release tags are cut here.                            | (release)  |
 
 1. Branch from `develop` (`feat/...`, `fix/...`, `ci/...`, `docs/...`) and open the pull request against `develop`. Merge once the checks are green and the change is reviewed.
 2. The merge builds and delivers to New Dev automatically.
