@@ -95,3 +95,26 @@ files and deleted straight afterwards.
 Register `/api/method/oan_messaging_service.api.sms_status` (or a path your gateway rewrites to
 it) with 8028. The method checks the callback secret in constant time. Mutual TLS is the
 gateway's job: expose the method only behind a listener that requires 8028's client certificate.
+
+## Branches, environments and promotion
+
+| Branch | Purpose | Deploys to |
+| --- | --- | --- |
+| `develop` | Integration branch. Every change is a pull request into `develop`. | New Dev |
+| `staging` | What runs on staging. Changes only through a promotion pull request. | staging |
+| `main` | Released code; release tags are cut here. | (release) |
+
+1. Branch from `develop` (`feat/...`, `fix/...`, `ci/...`, `docs/...`) and open the pull request against `develop`. Merge once the checks are green and the change is reviewed.
+2. The merge builds and delivers to New Dev automatically.
+3. **Promotion:** a maintainer opens one pull request `develop` → `staging` and merges it with a merge commit (no squash or rebase, so `staging` keeps the commits New Dev ran). The push to `staging` builds and delivers to staging. Staging builds are started only by that push, never by a branch scan.
+4. Never commit to `staging` directly. A fix goes into `develop` first and is promoted.
+5. Release: pull request `staging` → `main` after staging sign-off, then tag.
+
+Requested protection for `develop` and `staging` (set by an organisation admin): pull request required, checks green, no force push, no deletion. The default branch should be `develop`.
+
+**This repository**
+
+- Jenkins job: Oan Services » Messaging » oan_messaging_service
+- `develop`: builds `eoan/oan_messaging_service/oan-messaging` and pins it in oan-helm's dev values (the current `develop` has no Jenkinsfile, so nothing is built until one is restored)
+- `staging`: pins the image New Dev ran into oan-helm's staging values when `staging` holds exactly the code it was built from
+- Versions: `eoan/<repo>/<image>:<version>-develop.<build>` (the image tag equals the chart version where there is a chart); tags are immutable, so the version is raised whenever the Jenkins job is recreated
