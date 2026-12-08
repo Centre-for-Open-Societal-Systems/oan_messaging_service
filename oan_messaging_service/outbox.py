@@ -67,7 +67,7 @@ def enabled(channel: str = "SMS") -> bool:
 		return False
 	if channel == "Telegram":
 		return bool(s["telegram_bot_token"])
-	return bool(s["client_secret"] and s["client_cert"] and s["client_key"])
+	return bool(s["base_url"] and s["client_secret"] and s["client_cert"] and s["client_key"])
 
 
 def mask_recipient(recipient: str | None) -> str:
