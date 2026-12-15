@@ -4,9 +4,13 @@ A reusable Frappe app that sends SMS (straight to the **8028 gateway**) and Tele
 from any Frappe service (A2C Credit, Grievance, DA, Auth, ...), with no separate messaging server. It owns the
 parts every caller would otherwise rebuild:
 
-- the **OAN Message** outbox: one row per intended message, with its status
-  (_Queued_, _Sent_, _Delivered_, _Failed_ or _Unknown_);
-- dispatch **after commit** (`frappe.enqueue`), plus a one-minute safety sweep
+- Frappe's core **SMS Log** as the SMS outbox and audit trail: one row per message, with its
+  status (_Queued_, _Sent_, _Delivered_, _Failed_ or _Unknown_) in `oan_*` custom fields the app
+  adds on install and migrate. Telegram messages keep their own **OAN Message** outbox;
+- two kinds of SMS: **confidential** (sent at that moment, text never stored) and
+  **non-confidential** (stored in SMS Log, sent by a background job right after commit or left
+  _Queued_ for the scheduler, like Email Queue);
+- a one-minute scheduler sweep
   (`FOR UPDATE SKIP LOCKED`, one commit per row, so it is safe with several workers);
 - 8028 outcome rules: _Sent_ means queued at 8028, never delivered; a message that **may**
   have reached 8028 (timeout, malformed answer, 5xx other than 500, 429) is _Unknown_ and
@@ -36,7 +40,7 @@ Status: **trial build, not released**. Licensed under the MIT License (see `LICE
 ## Use it from a caller app
 
 1. Add `required_apps = [..., "oan_messaging_service"]` to the caller app's `hooks.py`.
-2. At each business event, inside the transaction, call:
+2. At each business event, inside the transaction, call (non-confidential):
 
 ```python
 from oan_messaging_service.api import queue_sms
@@ -49,19 +53,25 @@ queue_sms(
 	reference_doctype="A2C Loan Application",
 	reference_name=name,
 	event="received",
+	dispatch="background",            # default; or "scheduler"
 )
 ```
 
-`queue_sms` never raises and returns the `OAN Message` name, or `None` (disabled, invalid
-number or text, already expired). `messages_for(doctype, name)` lists the delivery state of
+`dispatch="background"` enqueues a job right after the transaction commits.
+`dispatch="scheduler"` only inserts the _Queued_ SMS Log row; the scheduler sends it within a
+minute (like Email Queue). `queue_sms` never raises and returns the `SMS Log` name, or `None`
+(disabled, invalid number or text, already expired). `messages_for(doctype, name)` lists the delivery state of
 every message about a record.
 
 `queue_telegram(chat_id=..., text=..., purpose=..., source_reference=..., reply_markup=None)`
 queues a Telegram message the same way; `reply_markup` is a Bot API reply markup object.
 
-**OTPs** are never queued, because the outbox stores the text. Register the `send_sms` hook in
-the caller's `hooks.py`: `send_sms = "oan_messaging_service.sms_hook.send_sms"`. It sends at
-once, stores nothing and raises on any failure.
+**Confidential SMS** (OTPs, secrets) are never queued, because the queue stores the text. Call
+`oan_messaging_service.api.send_confidential_sms(recipient=..., text=...)`: it sends at once, in
+your own request or job, raises `SmsNotSent` on any failure, and leaves an SMS Log row with a
+masked number, no text and the 8028 id (so the delivery callback still updates it). Modules that
+already send through Frappe's sender can register the `send_sms` hook instead, in their
+`hooks.py`: `send_sms = "oan_messaging_service.sms_hook.send_sms"`.
 
 ## Configure a site
 
