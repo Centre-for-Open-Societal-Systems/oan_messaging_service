@@ -1,6 +1,10 @@
 """Public API of the messaging app.
 
-* ``queue_sms`` and ``queue_telegram``: queue one message from a caller's business event. Never raise.
+* ``send_confidential_sms``: send one SMS at once and store no text (OTPs, secrets). Raises on failure.
+* ``queue_sms`` and ``queue_telegram``: queue one non-confidential message from a caller's
+  business event. Never raise. SMS go to Frappe's **SMS Log**; Telegram to **OAN Message**.
+  ``queue_sms`` either enqueues a background job straight after commit or leaves the row for
+  the scheduler (like Email Queue).
 * ``messages_for``: delivery state of every message about one business record.
 * ``sms_status``: the 8028 delivery callback (guest endpoint, checked by a shared secret).
 """
@@ -15,17 +19,21 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import frappe
-from frappe.utils import get_datetime, get_system_timezone, now_datetime
+from frappe.utils import get_datetime, get_system_timezone, now_datetime, nowdate
 
 from .gateways.sms8028 import EAT
-from .outbox import DOCTYPE, enabled, settings
+from .outbox import DOCTYPE, SMS_LOG, enabled, settings
 from .sms import clean_mobile, fits_one_sms, is_recipient_allowed
 
 # OTPs are never queued here: the outbox stores the text, and an OTP must not be stored.
-# OTP senders use the ``send_sms`` hook, which sends at once and stores nothing.
+# Confidential senders use ``send_confidential_sms`` (or the ``send_sms`` hook), which sends at
+# once and stores nothing.
 PURPOSES = frozenset({"transactional", "alert", "broadcast"})
+#: ``background``: enqueue a job right after commit. ``scheduler``: leave the row ``Queued`` for
+#: the next scheduler tick.
+DISPATCH_MODES = frozenset({"background", "scheduler"})
 _SOURCE_REF = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
-#: What 8028 reports in its delivery callbacks, as an OAN Message status.
+#: What 8028 reports in its delivery callbacks, as an SMS Log ``oan_status``.
 _CALLBACK_STATUS = {"delivered": "Delivered", "rejected": "Failed"}
 
 
@@ -36,8 +44,42 @@ def _log(message: str) -> None:
 		pass
 
 
-def _insert(channel: str, recipient: str, text: str, expires_at, problem: str | None, **fields) -> str | None:
-	"""Insert one queued row and schedule its dispatch; returns its name, or None.
+def _row(channel: str, recipient: str, text: str, expires_at, fields: dict) -> dict:
+	"""The document values of one queued row: an SMS Log for SMS, an OAN Message for Telegram."""
+	if channel == "Telegram":
+		return {
+			"doctype": DOCTYPE,
+			"channel": channel,
+			"recipient": recipient,
+			"text": text,
+			"expires_at": expires_at,
+			"status": "Queued",
+			**fields,
+		}
+	return {
+		"doctype": SMS_LOG,
+		"sender_name": "8028",
+		"sent_on": nowdate(),
+		"message": text,
+		"no_of_requested_sms": 1,
+		"requested_numbers": recipient,
+		"oan_status": "Queued",
+		"oan_expires_at": expires_at,
+		**{f"oan_{key}": value for key, value in fields.items()},
+	}
+
+
+def _insert(
+	channel: str,
+	recipient: str,
+	text: str,
+	expires_at,
+	problem: str | None,
+	dispatch: str = "background",
+	**fields,
+) -> str | None:
+	"""Insert one queued row and, unless ``dispatch`` is ``scheduler``, enqueue its dispatch;
+	returns its name, or None.
 
 	``problem`` is the caller's validation failure, logged here with the context. Never raises.
 	"""
@@ -53,17 +95,7 @@ def _insert(channel: str, recipient: str, text: str, expires_at, problem: str | 
 		if problem:
 			_log(f"{channel} message not queued ({context}): {problem}")
 			return None
-		doc = frappe.get_doc(
-			{
-				"doctype": DOCTYPE,
-				"channel": channel,
-				"recipient": recipient,
-				"text": text,
-				"expires_at": expires_at,
-				"status": "Queued",
-				**fields,
-			}
-		)
+		doc = frappe.get_doc(_row(channel, recipient, text, expires_at, fields))
 		# The reference is informational: it may be a record created in this same
 		# transaction, or one a caller deletes later. Never fail the message on it.
 		doc.flags.ignore_links = True
@@ -73,12 +105,13 @@ def _insert(channel: str, recipient: str, text: str, expires_at, problem: str | 
 		except Exception:
 			frappe.db.rollback(save_point=savepoint)
 			raise
-		try:
-			frappe.enqueue(
-				"oan_messaging_service.outbox.dispatch_queued", queue="short", enqueue_after_commit=True
-			)
-		except Exception as exc:  # the one-minute sweep still dispatches the row
-			_log(f"{channel} message queued but not enqueued ({doc.name}): {type(exc).__name__}")
+		if dispatch == "background":
+			try:
+				frappe.enqueue(
+					"oan_messaging_service.outbox.dispatch_queued", queue="short", enqueue_after_commit=True
+				)
+			except Exception as exc:  # the one-minute sweep still dispatches the row
+				_log(f"{channel} message queued but not enqueued ({doc.name}): {type(exc).__name__}")
 		return doc.name
 	except Exception as exc:  # never break the caller's business action
 		_log(f"{channel} message not queued ({context}): {type(exc).__name__}")
@@ -106,10 +139,15 @@ def queue_sms(
 	event: str | None = None,
 	language: str | None = None,
 	expires_at: datetime | None = None,
+	dispatch: str = "background",
 ) -> str | None:
-	"""Queue one SMS; returns the OAN Message name, or None (disabled, invalid or failed).
+	"""Queue one non-confidential SMS; returns the SMS Log name, or None (disabled, invalid or failed).
 
-	The text must fit one SMS part. ``expires_at`` (a datetime, in the site's time zone unless
+	The text is stored in the SMS Log until the retention period ends. For text that must not
+	be stored, use ``send_confidential_sms``. ``dispatch`` picks how it is sent:
+	``"background"`` (default) enqueues a background job right after the caller's transaction
+	commits; ``"scheduler"`` leaves the row ``Queued`` for the next scheduler tick (at most a
+	minute later), like Email Queue. The text must fit one SMS part. ``expires_at`` (a datetime, in the site's time zone unless
 	it is timezone-aware) drops the message if it cannot be sent by then. Never raises: any
 	failure is logged and the caller's business action goes on.
 	"""
@@ -126,6 +164,11 @@ def queue_sms(
 				else None
 			)
 			or _purpose_problem(purpose, source_reference)
+			or (
+				f"dispatch must be one of {sorted(DISPATCH_MODES)}"
+				if dispatch not in DISPATCH_MODES
+				else None
+			)
 			or ("text is empty or longer than one SMS part" if not text or not fits_one_sms(text) else None)
 		)
 		return _insert(
@@ -134,6 +177,7 @@ def queue_sms(
 			text,
 			expires_at,
 			problem,
+			dispatch,
 			purpose=purpose,
 			source_reference=source_reference,
 			reference_doctype=reference_doctype,
@@ -144,6 +188,19 @@ def queue_sms(
 	except Exception as exc:  # never break the caller's business action
 		_log(f"SMS not queued ({reference_doctype} {reference_name} {event}): {type(exc).__name__}")
 		return None
+
+
+def send_confidential_sms(*, recipient: str | None, text: str, sender_name: str = "") -> None:
+	"""Send one SMS at once, in the caller's own request or job, and store no text.
+
+	For OTPs and anything else that must not sit in a queue or a table: the SMS Log row has
+	no text and a masked number. It is never queued, so there is no retry (8028 has no
+	idempotency key; a later resend is a new message). Raises ``SmsNotSent`` unless 8028
+	queued the message. Success means queued at 8028, not delivered.
+	"""
+	from .sms_hook import send_sms
+
+	send_sms([recipient] if recipient else [], text, sender_name, success_msg=False)
 
 
 def queue_telegram(
@@ -199,12 +256,24 @@ def queue_telegram(
 
 def messages_for(reference_doctype: str, reference_name: str) -> list[dict[str, Any]]:
 	"""Delivery state of every message about one business record (for UIs and support)."""
-	return frappe.get_all(
+	sms = frappe.get_all(
+		SMS_LOG,
+		filters={"oan_reference_doctype": reference_doctype, "oan_reference_name": reference_name},
+		fields=[
+			"name",
+			"oan_event as event",
+			"oan_status as status",
+			"oan_provider_status as provider_status",
+			"oan_needs_attention as needs_attention",
+			"creation",
+		],
+	)
+	telegram = frappe.get_all(
 		DOCTYPE,
 		filters={"reference_doctype": reference_doctype, "reference_name": reference_name},
 		fields=["name", "event", "status", "provider_status", "needs_attention", "creation"],
-		order_by="creation asc, name asc",
 	)
+	return sorted(sms + telegram, key=lambda row: (row["creation"], row["name"]))
 
 
 # Guest on purpose: 8028 calls it. The shared callback secret is checked first thing in the method.
@@ -229,10 +298,14 @@ def sms_status() -> None:
 		frappe.throw(frappe._("Not permitted"), frappe.AuthenticationError)
 	sms_id = str(body.get("sms_id") or "")
 	reported = str(body.get("status") or "").strip()
-	name = frappe.db.get_value(DOCTYPE, {"provider_message_id": sms_id, "status": ("!=", "Delivered")})
-	if sms_id and name:
+	name = (
+		frappe.db.get_value(SMS_LOG, {"oan_provider_message_id": sms_id, "oan_status": ("!=", "Delivered")})
+		if sms_id
+		else None
+	)
+	if name:
 		new = _CALLBACK_STATUS.get(reported.lower())
-		updates: dict[str, Any] = {"provider_status": reported[:64]}
+		updates: dict[str, Any] = {"oan_provider_status": reported[:64]}
 		if new == "Delivered":
 			# event_time is in East Africa Time, like pushdatetime.
 			event_time = get_datetime(body.get("event_time"))
@@ -243,8 +316,8 @@ def sms_status() -> None:
 				if event_time
 				else now_datetime()
 			)
-			updates.update(status="Delivered", delivered_at=delivered)
+			updates.update(oan_status="Delivered", oan_delivered_at=delivered)
 		elif new == "Failed":
-			updates.update(status="Failed", failure_code="carrier_rejected")
-		frappe.db.set_value(DOCTYPE, name, updates)
+			updates.update(oan_status="Failed", oan_failure_code="carrier_rejected")
+		frappe.db.set_value(SMS_LOG, name, updates)
 	frappe.response.update({"success": True})

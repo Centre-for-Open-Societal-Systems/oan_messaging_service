@@ -21,7 +21,9 @@ Compared with ``queue_sms``:
 * It **raises** on every failure (gateway not configured, invalid text or number, refusal,
   no answer), so a caller that treats an exception as "not sent" fails closed.
 * Success means **queued at 8028**, not delivered.
-* It writes an **SMS Log** row (when the doctype exists) with masked numbers and no text.
+* It writes one **SMS Log** row per accepted recipient, marked ``Confidential``, with the
+  masked number, no text and the 8028 message id (so the delivery callback can update it).
+  The same function is exposed as ``oan_messaging_service.api.send_confidential_sms``.
 """
 
 from __future__ import annotations
@@ -31,10 +33,9 @@ import json
 import frappe
 
 from .gateways import sms8028
-from .outbox import enabled, mask_recipient, settings
+from .outbox import SMS_LOG, enabled, mask_recipient, settings
 from .sms import clean_mobile, fits_one_sms, is_recipient_allowed
 
-SMS_LOG = "SMS Log"
 SENDER = "8028"
 
 
@@ -68,7 +69,7 @@ def send_sms(
 		raise SmsNotSent("SMS text is empty or does not fit one SMS part")
 
 	cfg = settings()
-	accepted: list[str] = []
+	accepted: list[tuple[str, str | None]] = []
 	failures: list[str] = []
 	for recipient in recipients:
 		phone = clean_mobile(recipient)
@@ -79,15 +80,15 @@ def send_sms(
 		else:
 			result = sms8028.send(cfg, phone, text)
 			if result.outcome == "sent":
-				accepted.append(recipient)
+				accepted.append((recipient, result.provider_message_id))
 				continue
 			failure = result.failure_code or result.outcome
 		failures.append(failure)
 		# Status and failure code only: never a number, the text or a credential.
 		_log(f"SMS through the send_sms hook not sent: {failure}")
 
-	if accepted:
-		_write_sms_log(sender_name, recipients, accepted)
+	for recipient, provider_message_id in accepted:
+		_write_sms_log(sender_name, recipient, provider_message_id)
 	if failures:
 		raise SmsNotSent(
 			f"8028 did not queue {len(failures)} of {len(recipients)} SMS ({', '.join(sorted(set(failures)))})"
@@ -96,21 +97,23 @@ def send_sms(
 		frappe.msgprint(frappe._("SMS accepted for sending"))
 
 
-def _write_sms_log(sender_name: str, requested: list[str], accepted: list[str]) -> None:
-	"""Evidence for callers that look for an SMS Log. No text, masked numbers only."""
+def _write_sms_log(sender_name: str, recipient: str, provider_message_id: str | None) -> None:
+	"""The audit row of one accepted SMS. No text, masked number."""
 	try:
-		if not frappe.db.exists("DocType", SMS_LOG):
-			return
+		masked = mask_recipient(recipient)
 		frappe.get_doc(
 			{
 				"doctype": SMS_LOG,
 				"sender_name": sender_name or SENDER,
 				"sent_on": frappe.utils.nowdate(),
-				"message": "[not stored: queued at 8028]",
-				"no_of_requested_sms": len(requested),
-				"requested_numbers": "\n".join(mask_recipient(r) for r in requested),
-				"no_of_sent_sms": len(accepted),
-				"sent_to": "\n".join(mask_recipient(r) for r in accepted),
+				"message": "[not stored: confidential]",
+				"no_of_requested_sms": 1,
+				"requested_numbers": masked,
+				"no_of_sent_sms": 1,
+				"sent_to": masked,
+				"oan_status": "Sent",
+				"oan_confidential": 1,
+				"oan_provider_message_id": provider_message_id,
 			}
 		).insert(ignore_permissions=True)
 	except Exception as exc:  # the SMS is already queued; the log is only evidence

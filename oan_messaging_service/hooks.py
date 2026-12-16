@@ -13,10 +13,14 @@ app_license = "MIT"
 #     send_sms = "oan_messaging_service.sms_hook.send_sms"
 # Explicit queue_sms calls remain the preferred integration (see README).
 
+# SMS Log (Frappe core) carries the status of every SMS; add the tracking fields to it.
+after_install = "oan_messaging_service.install.setup_sms_log_fields"
+after_migrate = "oan_messaging_service.install.setup_sms_log_fields"
+
 scheduler_events = {
 	"cron": {
-		# Safety-net dispatch (the normal path is enqueue_after_commit). A no-op until
-		# OAN Messaging Settings is enabled and configured.
+		# Picks up rows left Queued (dispatch="scheduler"), retries, and any background job
+		# that was lost. A no-op until OAN Messaging Settings is enabled and configured.
 		"* * * * *": ["oan_messaging_service.outbox.dispatch_queued"],
 	},
 	# Privacy: clear text and mask recipients of finished rows after the retention period.
