@@ -1,10 +1,10 @@
 """Public API of the messaging app.
 
-* ``send_confidential_sms``: send one SMS at once and store no text (OTPs, secrets). Raises on failure.
-* ``queue_sms`` and ``queue_telegram``: queue one non-confidential message from a caller's
-  business event. Never raise. SMS go to Frappe's **SMS Log**; Telegram to **OAN Message**.
-  ``queue_sms`` either enqueues a background job straight after commit or leaves the row for
-  the scheduler (like Email Queue).
+* ``queue_sms``: the one way to send an SMS, to one number or a list. Queued by default (one
+  **SMS Log** row each, never raises; a background job right after commit or the scheduler, like
+  Email Queue); with ``confidential=True`` it sends at once, stores no text and raises on failure
+  (OTPs, secrets). ``send_confidential_sms`` is the same confidential call.
+* ``queue_telegram``: queue one Telegram message to **OAN Message**. Never raises.
 * ``messages_for``: delivery state of every message about one business record.
 * ``sms_status``: the 8028 delivery callback (guest endpoint, checked by a shared secret).
 """
@@ -23,15 +23,17 @@ from frappe.utils import get_datetime, get_system_timezone, now_datetime, nowdat
 
 from .gateways.sms8028 import EAT
 from .outbox import DOCTYPE, SMS_LOG, enabled, settings
-from .sms import clean_mobile, fits_one_sms, is_recipient_allowed
+from .sms import MAX_PARTS, clean_mobile, fits_sms, is_recipient_allowed
 
 # OTPs are never queued here: the outbox stores the text, and an OTP must not be stored.
-# Confidential senders use ``send_confidential_sms`` (or the ``send_sms`` hook), which sends at
-# once and stores nothing.
+# Confidential senders use ``queue_sms(confidential=True)`` (or the ``send_sms`` hook), which
+# sends at once and stores nothing.
 PURPOSES = frozenset({"transactional", "alert", "broadcast"})
 #: ``background``: enqueue a job right after commit. ``scheduler``: leave the row ``Queued`` for
 #: the next scheduler tick.
 DISPATCH_MODES = frozenset({"background", "scheduler"})
+#: Background queues the dispatch job can run on (the worker queues Frappe starts by default).
+QUEUES = frozenset({"short", "default", "long"})
 _SOURCE_REF = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 #: What 8028 reports in its delivery callbacks, as an SMS Log ``oan_status``.
 _CALLBACK_STATUS = {"delivered": "Delivered", "rejected": "Failed"}
@@ -76,6 +78,7 @@ def _insert(
 	expires_at,
 	problem: str | None,
 	dispatch: str = "background",
+	queue: str = "short",
 	**fields,
 ) -> str | None:
 	"""Insert one queued row and, unless ``dispatch`` is ``scheduler``, enqueue its dispatch;
@@ -106,12 +109,7 @@ def _insert(
 			frappe.db.rollback(save_point=savepoint)
 			raise
 		if dispatch == "background":
-			try:
-				frappe.enqueue(
-					"oan_messaging_service.outbox.dispatch_queued", queue="short", enqueue_after_commit=True
-				)
-			except Exception as exc:  # the one-minute sweep still dispatches the row
-				_log(f"{channel} message queued but not enqueued ({doc.name}): {type(exc).__name__}")
+			_enqueue_dispatch(queue)
 		return doc.name
 	except Exception as exc:  # never break the caller's business action
 		_log(f"{channel} message not queued ({context}): {type(exc).__name__}")
@@ -130,27 +128,98 @@ def _purpose_problem(purpose: str, source_reference: str) -> str | None:
 
 def queue_sms(
 	*,
-	recipient: str | None,
+	recipient: str | list[str] | None,
 	text: str,
-	purpose: str,
-	source_reference: str,
+	purpose: str | None = None,
+	source_reference: str | None = None,
 	reference_doctype: str | None = None,
 	reference_name: str | None = None,
 	event: str | None = None,
 	language: str | None = None,
 	expires_at: datetime | None = None,
 	dispatch: str = "background",
-) -> str | None:
-	"""Queue one non-confidential SMS; returns the SMS Log name, or None (disabled, invalid or failed).
+	queue: str = "short",
+	confidential: bool = False,
+) -> str | list[str | None] | None:
+	"""The one way to send an SMS: to one number or a list, queued or confidential.
 
-	The text is stored in the SMS Log until the retention period ends. For text that must not
-	be stored, use ``send_confidential_sms``. ``dispatch`` picks how it is sent:
-	``"background"`` (default) enqueues a background job right after the caller's transaction
-	commits; ``"scheduler"`` leaves the row ``Queued`` for the next scheduler tick (at most a
-	minute later), like Email Queue. The text must fit one SMS part. ``expires_at`` (a datetime, in the site's time zone unless
-	it is timezone-aware) drops the message if it cannot be sent by then. Never raises: any
-	failure is logged and the caller's business action goes on.
+	**Queued** (default): one SMS Log row per recipient; returns its name, or None (disabled,
+	invalid or failed), and for a list one entry per recipient. The text is stored until the
+	retention period ends. ``purpose`` and ``source_reference`` are required. ``dispatch`` picks
+	how it is sent: ``"background"`` (default) enqueues one background job right after the
+	caller's transaction commits, on the worker ``queue`` (``"short"`` by default, or
+	``"default"`` / ``"long"``); ``"scheduler"`` leaves the rows ``Queued`` for the next
+	scheduler tick (at most a minute later), like Email Queue. The outbox sends rows with the
+	same text together, up to ``sms_batch_size`` per request. The text may take up to three SMS
+	parts. ``expires_at`` (a datetime, in the site's time zone unless it is timezone-aware)
+	drops the message if it cannot be sent by then. Never raises: any failure is logged and the
+	caller's business action goes on.
+
+	**Confidential** (``confidential=True``, for OTPs and secrets): sent at once, in the caller's
+	own request or job, with no text stored and no retry. Raises ``SmsNotSent`` unless 8028
+	queued the message for every recipient, and returns None. Only ``recipient`` and ``text``
+	are used.
 	"""
+	if confidential:
+		send_confidential_sms(recipient=recipient, text=text)
+		return None
+	if isinstance(recipient, list | tuple):
+		# One dispatch job for the whole list, not one per recipient.
+		names = [
+			_queue_one(
+				r,
+				text,
+				purpose,
+				source_reference,
+				reference_doctype,
+				reference_name,
+				event,
+				language,
+				expires_at,
+				"scheduler" if dispatch == "background" else dispatch,
+				queue,
+			)
+			for r in recipient
+		]
+		if dispatch == "background" and any(names):
+			_enqueue_dispatch(queue)
+		return names
+	return _queue_one(
+		recipient,
+		text,
+		purpose,
+		source_reference,
+		reference_doctype,
+		reference_name,
+		event,
+		language,
+		expires_at,
+		dispatch,
+		queue,
+	)
+
+
+def _enqueue_dispatch(queue: str) -> None:
+	try:
+		frappe.enqueue("oan_messaging_service.outbox.dispatch_queued", queue=queue, enqueue_after_commit=True)
+	except Exception as exc:  # the one-minute sweep still dispatches the rows
+		_log(f"Message queued but not enqueued: {type(exc).__name__}")
+
+
+def _queue_one(
+	recipient,
+	text,
+	purpose,
+	source_reference,
+	reference_doctype,
+	reference_name,
+	event,
+	language,
+	expires_at,
+	dispatch,
+	queue,
+) -> str | None:
+	"""Queue one SMS; returns the SMS Log name, or None. Never raises."""
 	try:
 		if not enabled("SMS"):
 			return None
@@ -163,13 +232,18 @@ def queue_sms(
 				if not is_recipient_allowed(phone, settings())
 				else None
 			)
-			or _purpose_problem(purpose, source_reference)
+			or _purpose_problem(purpose or "", source_reference or "")
+			or (f"queue must be one of {sorted(QUEUES)}" if queue not in QUEUES else None)
 			or (
 				f"dispatch must be one of {sorted(DISPATCH_MODES)}"
 				if dispatch not in DISPATCH_MODES
 				else None
 			)
-			or ("text is empty or longer than one SMS part" if not text or not fits_one_sms(text) else None)
+			or (
+				f"text is empty or longer than {MAX_PARTS} SMS parts"
+				if not text or not fits_sms(text)
+				else None
+			)
 		)
 		return _insert(
 			"SMS",
@@ -178,6 +252,7 @@ def queue_sms(
 			expires_at,
 			problem,
 			dispatch,
+			queue,
 			purpose=purpose,
 			source_reference=source_reference,
 			reference_doctype=reference_doctype,
@@ -190,17 +265,19 @@ def queue_sms(
 		return None
 
 
-def send_confidential_sms(*, recipient: str | None, text: str, sender_name: str = "") -> None:
-	"""Send one SMS at once, in the caller's own request or job, and store no text.
+def send_confidential_sms(*, recipient: str | list[str] | None, text: str, sender_name: str = "") -> None:
+	"""Send an SMS at once, in the caller's own request or job, and store no text.
 
 	For OTPs and anything else that must not sit in a queue or a table: the SMS Log row has
 	no text and a masked number. It is never queued, so there is no retry (8028 has no
-	idempotency key; a later resend is a new message). Raises ``SmsNotSent`` unless 8028
-	queued the message. Success means queued at 8028, not delivered.
+	idempotency key; a later resend is a new message). A list goes to 8028 in one request.
+	Raises ``SmsNotSent`` unless 8028 queued the message for every recipient. Success means
+	queued at 8028, not delivered. ``queue_sms(confidential=True)`` is the same call.
 	"""
 	from .sms_hook import send_sms
 
-	send_sms([recipient] if recipient else [], text, sender_name, success_msg=False)
+	recipients = [recipient] if isinstance(recipient, str) else list(recipient or [])
+	send_sms(recipients, text, sender_name, success_msg=False)
 
 
 def queue_telegram(

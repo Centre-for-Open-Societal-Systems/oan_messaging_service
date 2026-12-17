@@ -1,4 +1,4 @@
-"""SMS rules: a text must fit one SMS part, and a recipient must be a valid mobile number."""
+"""SMS rules: a text must fit the allowed number of SMS parts, and a recipient must be a valid mobile number."""
 
 import re
 from collections.abc import Iterable
@@ -15,13 +15,38 @@ GSM7_BASIC = frozenset(
 GSM7_EXTENSION = frozenset("^{}\\[~]|€\f")
 
 
-def fits_one_sms(text: str) -> bool:
-	"""One part holds 160 GSM-7 septets (extension characters count 2), or 70 UTF-16 units
-	when any character is outside GSM-7. 8028's multi-part limits are unconfirmed, so a longer
-	text is refused."""
+#: Longest SMS 8028 is asked to carry: parts joined on the phone into one message.
+MAX_PARTS = 3
+
+
+def sms_parts(text: str) -> int:
+	"""How many SMS parts ``text`` takes: one part holds 160 GSM-7 septets (extension characters
+	count 2) or 70 UTF-16 units when any character is outside GSM-7; a longer text is split into
+	parts of 153 or 67."""
 	if all(c in GSM7_BASIC or c in GSM7_EXTENSION for c in text):
-		return sum(2 if c in GSM7_EXTENSION else 1 for c in text) <= 160
-	return sum(len(c.encode("utf-16-le")) // 2 for c in text) <= 70
+		sizes = [2 if c in GSM7_EXTENSION else 1 for c in text]
+		single, per_part = 160, 153
+	else:
+		sizes = [len(c.encode("utf-16-le")) // 2 for c in text]
+		single, per_part = 70, 67
+	if sum(sizes) <= single:
+		return 1
+	parts, room = 1, per_part
+	for size in sizes:
+		if size > room:
+			parts, room = parts + 1, per_part
+		room -= size
+	return parts
+
+
+def fits_one_sms(text: str) -> bool:
+	"""Whether ``text`` fits one SMS part. For OTPs, which are kept to a single part."""
+	return sms_parts(text) == 1
+
+
+def fits_sms(text: str) -> bool:
+	"""Whether ``text`` takes at most ``MAX_PARTS`` parts."""
+	return sms_parts(text) <= MAX_PARTS
 
 
 def clean_mobile(raw: str | None) -> str | None:

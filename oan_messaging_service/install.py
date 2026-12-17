@@ -58,6 +58,8 @@ FIELDS = [
 		"read_only": 1,
 	},
 	{"fieldname": "oan_provider_status", "fieldtype": "Data", "label": "Provider Status", "read_only": 1},
+	{"fieldname": "oan_push_datetime", "fieldtype": "Data", "label": "Push Datetime (EAT)", "read_only": 1},
+	{"fieldname": "oan_response_ms", "fieldtype": "Int", "label": "Response Time (ms)", "read_only": 1},
 	{"fieldname": "oan_failure_code", "fieldtype": "Data", "label": "Failure Code", "read_only": 1},
 	{"fieldname": "oan_delivered_at", "fieldtype": "Datetime", "label": "Delivered At", "read_only": 1},
 ]

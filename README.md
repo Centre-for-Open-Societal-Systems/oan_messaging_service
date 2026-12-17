@@ -21,8 +21,8 @@ parts every caller would otherwise rebuild:
   reports delivery, so a sent message stays _Sent_;
 - the **delivery callback** (`sms_status`): 8028 reports _Delivered_ or _Rejected_ and the row
   is updated;
-- the length check: one SMS part (160 GSM-7 characters, or 70 if any character is outside
-  GSM-7), and a valid mobile number checked with `phonenumbers` and sent in the national form
+- the length check: up to three SMS parts for queued SMS (160 GSM-7 characters or 70 in one
+  part, 153 or 67 per part when longer; OTPs through the `send_sms` hook stay one part), and a valid mobile number checked with `phonenumbers` and sent in the national form
   8028 expects. A number without a country code is read in the country set in System Settings;
 - a daily **purge**: finished rows keep only delivery metadata after a retention period
   (default 7 days); the text is cleared and the recipient masked;
@@ -54,6 +54,7 @@ queue_sms(
 	reference_name=name,
 	event="received",
 	dispatch="background",            # default; or "scheduler"
+	queue="short",  # worker queue for "background": "short", "default" or "long"
 )
 ```
 
