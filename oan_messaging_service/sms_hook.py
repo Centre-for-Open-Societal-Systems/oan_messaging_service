@@ -22,7 +22,8 @@ Compared with ``queue_sms``:
   no answer), so a caller that treats an exception as "not sent" fails closed.
 * Success means **queued at 8028**, not delivered.
 * It writes one **SMS Log** row per accepted recipient, marked ``Confidential``, with the
-  masked number, no text and the 8028 message id (so the delivery callback can update it).
+  masked number, no text, the 8028 message id (so the delivery callback can update it), the
+  ``pushdatetime`` sent and the response time.
   The same function is exposed as ``oan_messaging_service.api.send_confidential_sms``.
 """
 
@@ -69,7 +70,7 @@ def send_sms(
 		raise SmsNotSent("SMS text is empty or does not fit one SMS part")
 
 	cfg = settings()
-	accepted: list[tuple[str, str | None]] = []
+	accepted: list[tuple[str, sms8028.Result]] = []
 	failures: list[str] = []
 	for recipient in recipients:
 		phone = clean_mobile(recipient)
@@ -80,15 +81,15 @@ def send_sms(
 		else:
 			result = sms8028.send(cfg, phone, text)
 			if result.outcome == "sent":
-				accepted.append((recipient, result.provider_message_id))
+				accepted.append((recipient, result))
 				continue
 			failure = result.failure_code or result.outcome
 		failures.append(failure)
 		# Status and failure code only: never a number, the text or a credential.
 		_log(f"SMS through the send_sms hook not sent: {failure}")
 
-	for recipient, provider_message_id in accepted:
-		_write_sms_log(sender_name, recipient, provider_message_id)
+	for recipient, result in accepted:
+		_write_sms_log(sender_name, recipient, result)
 	if failures:
 		raise SmsNotSent(
 			f"8028 did not queue {len(failures)} of {len(recipients)} SMS ({', '.join(sorted(set(failures)))})"
@@ -97,7 +98,7 @@ def send_sms(
 		frappe.msgprint(frappe._("SMS accepted for sending"))
 
 
-def _write_sms_log(sender_name: str, recipient: str, provider_message_id: str | None) -> None:
+def _write_sms_log(sender_name: str, recipient: str, result: sms8028.Result) -> None:
 	"""The audit row of one accepted SMS. No text, masked number."""
 	try:
 		masked = mask_recipient(recipient)
@@ -113,7 +114,10 @@ def _write_sms_log(sender_name: str, recipient: str, provider_message_id: str | 
 				"sent_to": masked,
 				"oan_status": "Sent",
 				"oan_confidential": 1,
-				"oan_provider_message_id": provider_message_id,
+				"oan_provider_message_id": result.provider_message_id,
+				"oan_provider_status": result.status,
+				"oan_push_datetime": result.pushed_at,
+				"oan_response_ms": result.response_ms,
 			}
 		).insert(ignore_permissions=True)
 	except Exception as exc:  # the SMS is already queued; the log is only evidence

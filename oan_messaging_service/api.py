@@ -23,7 +23,7 @@ from frappe.utils import get_datetime, get_system_timezone, now_datetime, nowdat
 
 from .gateways.sms8028 import EAT
 from .outbox import DOCTYPE, SMS_LOG, enabled, settings
-from .sms import clean_mobile, fits_one_sms, is_recipient_allowed
+from .sms import MAX_PARTS, clean_mobile, fits_sms, is_recipient_allowed
 
 # OTPs are never queued here: the outbox stores the text, and an OTP must not be stored.
 # Confidential senders use ``send_confidential_sms`` (or the ``send_sms`` hook), which sends at
@@ -32,6 +32,8 @@ PURPOSES = frozenset({"transactional", "alert", "broadcast"})
 #: ``background``: enqueue a job right after commit. ``scheduler``: leave the row ``Queued`` for
 #: the next scheduler tick.
 DISPATCH_MODES = frozenset({"background", "scheduler"})
+#: Background queues the dispatch job can run on (the worker queues Frappe starts by default).
+QUEUES = frozenset({"short", "default", "long"})
 _SOURCE_REF = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 #: What 8028 reports in its delivery callbacks, as an SMS Log ``oan_status``.
 _CALLBACK_STATUS = {"delivered": "Delivered", "rejected": "Failed"}
@@ -76,6 +78,7 @@ def _insert(
 	expires_at,
 	problem: str | None,
 	dispatch: str = "background",
+	queue: str = "short",
 	**fields,
 ) -> str | None:
 	"""Insert one queued row and, unless ``dispatch`` is ``scheduler``, enqueue its dispatch;
@@ -108,7 +111,7 @@ def _insert(
 		if dispatch == "background":
 			try:
 				frappe.enqueue(
-					"oan_messaging_service.outbox.dispatch_queued", queue="short", enqueue_after_commit=True
+					"oan_messaging_service.outbox.dispatch_queued", queue=queue, enqueue_after_commit=True
 				)
 			except Exception as exc:  # the one-minute sweep still dispatches the row
 				_log(f"{channel} message queued but not enqueued ({doc.name}): {type(exc).__name__}")
@@ -140,14 +143,16 @@ def queue_sms(
 	language: str | None = None,
 	expires_at: datetime | None = None,
 	dispatch: str = "background",
+	queue: str = "short",
 ) -> str | None:
 	"""Queue one non-confidential SMS; returns the SMS Log name, or None (disabled, invalid or failed).
 
 	The text is stored in the SMS Log until the retention period ends. For text that must not
 	be stored, use ``send_confidential_sms``. ``dispatch`` picks how it is sent:
 	``"background"`` (default) enqueues a background job right after the caller's transaction
-	commits; ``"scheduler"`` leaves the row ``Queued`` for the next scheduler tick (at most a
-	minute later), like Email Queue. The text must fit one SMS part. ``expires_at`` (a datetime, in the site's time zone unless
+	commits, on the worker ``queue`` (``"short"`` by default, or ``"default"`` / ``"long"``;
+	ignored for ``"scheduler"``); ``"scheduler"`` leaves the row ``Queued`` for the next scheduler tick (at most a
+	minute later), like Email Queue. The text may take up to three SMS parts. ``expires_at`` (a datetime, in the site's time zone unless
 	it is timezone-aware) drops the message if it cannot be sent by then. Never raises: any
 	failure is logged and the caller's business action goes on.
 	"""
@@ -164,12 +169,17 @@ def queue_sms(
 				else None
 			)
 			or _purpose_problem(purpose, source_reference)
+			or (f"queue must be one of {sorted(QUEUES)}" if queue not in QUEUES else None)
 			or (
 				f"dispatch must be one of {sorted(DISPATCH_MODES)}"
 				if dispatch not in DISPATCH_MODES
 				else None
 			)
-			or ("text is empty or longer than one SMS part" if not text or not fits_one_sms(text) else None)
+			or (
+				f"text is empty or longer than {MAX_PARTS} SMS parts"
+				if not text or not fits_sms(text)
+				else None
+			)
 		)
 		return _insert(
 			"SMS",
@@ -178,6 +188,7 @@ def queue_sms(
 			expires_at,
 			problem,
 			dispatch,
+			queue,
 			purpose=purpose,
 			source_reference=source_reference,
 			reference_doctype=reference_doctype,

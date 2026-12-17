@@ -29,6 +29,7 @@
   "telegram_bot_token",
   "telegram_api_url",
   "max_attempts",
+  "sms_batch_size",
   "content_retention_days"
  ],
  "fields": [
@@ -117,6 +118,13 @@
    "label": "Send Attempts",
    "default": "3",
    "description": "Tries for a message that provably did not reach 8028 (connection refused, HTTP 500). A message that may have reached it is never resent."
+  },
+  {
+   "fieldname": "sms_batch_size",
+   "fieldtype": "Int",
+   "label": "SMS Batch Size",
+   "default": "1",
+   "description": "Queued SMS with the same text sent to 8028 in one request, up to this many (at most 5000). 1 sends one SMS per request."
   },
   {
    "fieldname": "content_retention_days",

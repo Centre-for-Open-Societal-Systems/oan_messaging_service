@@ -4,9 +4,9 @@ SMS rows live in Frappe's core **SMS Log** (tracking fields prefixed ``oan_``, s
 ``install.py``); Telegram rows live in **OAN Message**.
 
 * ``dispatch_queued`` sends due ``Queued`` rows through their channel's gateway (SMS: 8028;
-  Telegram: the Bot API): one row per
-  transaction, ``FOR UPDATE SKIP LOCKED`` (safe with several workers), one commit per row so
-  a crash never makes the next run resend a message that may already be queued.
+  Telegram: the Bot API), ``FOR UPDATE SKIP LOCKED`` (safe with several workers). Telegram
+  commits one row at a time; SMS with the same text go to 8028 in one request and are committed
+  together. Either way a crash never makes the next run resend a message that may already be queued.
 * A row ends as ``Sent`` (accepted by the provider, not delivered), ``Failed`` (refused, or provably
   never queued and out of attempts), or ``Unknown`` (it may have been queued; it is flagged
   ``needs_attention`` and never resent). ``Delivered`` comes from the delivery callback.
@@ -62,6 +62,7 @@ def settings() -> dict[str, Any]:
 	for field in PASSWORDS:
 		values[field] = doc.get_password(field, raise_exception=False)
 	values["max_attempts"] = max(1, cint(doc.get("max_attempts")) or 3)
+	values["sms_batch_size"] = min(max(1, cint(doc.get("sms_batch_size"))), sms8028.MAX_RECIPIENTS)
 	return values
 
 
@@ -82,9 +83,9 @@ def mask_recipient(recipient: str | None) -> str:
 	return "*" * max(0, len(value) - 2) + value[-2:] if value else ""
 
 
-def _claim(channel: str):
-	"""Lock and return the oldest due ``Queued`` row of ``channel`` (or None), as a dict with
-	``name``, ``recipient``, ``text``, ``reply_markup``, ``attempts`` and ``expires_at``."""
+def _claim(channel: str, count: int = 1) -> list:
+	"""Lock and return up to ``count`` of the oldest due ``Queued`` rows of ``channel``, each a
+	dict with ``name``, ``recipient``, ``text``, ``reply_markup``, ``attempts`` and ``expires_at``."""
 	if channel == "Telegram":
 		m = frappe.qb.DocType(DOCTYPE)
 		query = frappe.qb.from_(m).select(
@@ -106,10 +107,10 @@ def _claim(channel: str):
 		query.where(status == "Queued")
 		.where(due.isnull() | (due <= now_datetime()))
 		.orderby(m.creation)
-		.limit(1)
+		.limit(count)
 		.for_update(skip_locked=True)
 	).run(as_dict=True)
-	return rows[0] if rows else None
+	return rows
 
 
 def _outcome(result, attempts: int, max_attempts: int) -> dict[str, Any]:
@@ -139,34 +140,96 @@ def dispatch_queued(limit: int = 50) -> int:
 
 
 def _dispatch_channel(channel: str, cfg: dict[str, Any], limit: int) -> int:
-	doctype, prefix = (DOCTYPE, "") if channel == "Telegram" else (SMS_LOG, "oan_")
+	if channel == "SMS":
+		return _dispatch_sms(cfg, limit)
 	seen: set[str] = set()
 	runs = 0
 	for _ in range(limit):
-		row = _claim(channel)
-		if not row or row.name in seen:  # each row at most once per run
+		rows = _claim(channel)
+		if not rows or rows[0].name in seen:  # each row at most once per run
 			break
+		row = rows[0]
 		seen.add(row.name)
 		attempts = cint(row.attempts) + 1
 		if row.expires_at and row.expires_at <= now_datetime():
 			update = {"status": "Failed", "failure_code": "expired_before_send"}
-		elif channel == "SMS" and not is_recipient_allowed(row.recipient, cfg):
-			update = {"status": "Failed", "failure_code": "recipient_not_allowed"}
 		else:
-			if channel == "Telegram":
-				markup = json.loads(row.reply_markup) if row.reply_markup else None
-				result = telegram.send(cfg, row.recipient, row.text, markup)
-			else:
-				result = sms8028.send(cfg, row.recipient, row.text)
-			update = _outcome(result, attempts, cfg["max_attempts"])
-		values = {prefix + field: value for field, value in {**update, "attempts": attempts}.items()}
-		if channel == "SMS" and update.get("status") == "Sent":
-			values.update(sent_to=row.recipient, no_of_sent_sms=1)
-		frappe.db.set_value(doctype, row.name, values, update_modified=True)
-		# One commit per row: it releases this row's lock and records the outcome before the next.
-		frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
+			markup = json.loads(row.reply_markup) if row.reply_markup else None
+			update = _outcome(
+				telegram.send(cfg, row.recipient, row.text, markup), attempts, cfg["max_attempts"]
+			)
+		_save(DOCTYPE, "", row.name, update, attempts)
 		runs += 1
 	return runs
+
+
+def _dispatch_sms(cfg: dict[str, Any], limit: int) -> int:
+	"""Send due SMS rows, one 8028 request per text: rows with the same text go together, up to
+	``sms_batch_size`` per request (1, the default, sends one row per request).
+
+	Every row of a request is locked until the whole request has been recorded, then committed
+	at once, so a crash never makes the next run resend a message that may already be queued
+	(the same guarantee as one row at a time, over a larger batch).
+	"""
+	limit = max(limit, cfg["sms_batch_size"])  # a run always has room for one full request
+	seen: set[str] = set()
+	runs = 0
+	while runs < limit:
+		rows = [r for r in _claim("SMS", min(cfg["sms_batch_size"], limit - runs)) if r.name not in seen]
+		if not rows:  # each row at most once per run
+			break
+		groups: dict[str, list] = {}
+		deferred: set[str] = set()
+		for row in rows:
+			attempts = cint(row.attempts) + 1
+			if row.expires_at and row.expires_at <= now_datetime():
+				_save(
+					SMS_LOG,
+					"oan_",
+					row.name,
+					{"status": "Failed", "failure_code": "expired_before_send"},
+					attempts,
+				)
+			elif not is_recipient_allowed(row.recipient, cfg):
+				_save(
+					SMS_LOG,
+					"oan_",
+					row.name,
+					{"status": "Failed", "failure_code": "recipient_not_allowed"},
+					attempts,
+				)
+			else:
+				groups.setdefault(row.text, []).append(row)
+		for text, group in groups.items():
+			results = sms8028.send_batch(cfg, [r.recipient for r in group], text)
+			for row, result in zip(group, results, strict=True):
+				attempts = cint(row.attempts) + 1
+				update = _outcome(result, attempts, cfg["max_attempts"])
+				if result.pushed_at:  # what was sent to 8028 and how long it took
+					update.update(push_datetime=result.pushed_at, response_ms=result.response_ms)
+				if update.get("status") == "Sent":
+					update.update(sent_to=row.recipient, no_of_sent_sms=1)
+				_save(SMS_LOG, "oan_", row.name, update, attempts, commit=False)
+		# One commit per request: it releases the rows' locks and records every outcome together.
+		frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
+		seen.update(r.name for r in rows if r.name not in deferred)
+		runs += len(rows) - len(deferred)
+	return runs
+
+
+def _save(
+	doctype: str, prefix: str, name: str, update: dict[str, Any], attempts: int, commit: bool = True
+) -> None:
+	"""Write one row's outcome. ``prefix`` is added to every field except the SMS Log's own."""
+	own = {"sent_to", "no_of_sent_sms"}
+	values = {
+		(field if field in own else prefix + field): value
+		for field, value in {**update, "attempts": attempts}.items()
+	}
+	frappe.db.set_value(doctype, name, values, update_modified=True)
+	if commit:
+		# One commit per row: it releases this row's lock and records the outcome before the next.
+		frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
 
 
 def purge_content(limit: int = 500) -> int:

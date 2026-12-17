@@ -24,6 +24,8 @@ class Result:
 	failure_code: str | None = None
 	retryable: bool = False
 	retry_after: int | None = None  # seconds the provider asked us to wait
+	pushed_at: str | None = None  # 8028: the ``pushdatetime`` sent (EAT); None when nothing was sent
+	response_ms: int | None = None  # time from the request to its answer or failure
 
 
 def result(outcome: str, status: str, failure: str | None = None, **kw) -> Result:
