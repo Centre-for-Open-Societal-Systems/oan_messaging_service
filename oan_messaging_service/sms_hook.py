@@ -16,7 +16,7 @@ Frappe then calls this function, with the same arguments, instead of its HTTP ga
 Compared with ``queue_sms``:
 
 * It sends **at once**, inside the caller's request or job, and stores nothing, so it is safe
-  for OTP text. There is no retry: 8028 has no idempotency key, so a send that may have
+  for OTP text. A list of recipients goes to 8028 in one request. There is no retry: 8028 has no idempotency key, so a send that may have
   reached it is not repeated; a later resend by the caller is a new message.
 * It **raises** on every failure (gateway not configured, invalid text or number, refusal,
   no answer), so a caller that treats an exception as "not sent" fails closed.
@@ -72,6 +72,7 @@ def send_sms(
 	cfg = settings()
 	accepted: list[tuple[str, sms8028.Result]] = []
 	failures: list[str] = []
+	valid: dict[str, str] = {}  # E.164 -> recipient as given; a repeated number is sent once
 	for recipient in recipients:
 		phone = clean_mobile(recipient)
 		if phone is None:
@@ -79,13 +80,18 @@ def send_sms(
 		elif not is_recipient_allowed(phone, cfg):
 			failure = "recipient_not_allowed"
 		else:
-			result = sms8028.send(cfg, phone, text)
-			if result.outcome == "sent":
-				accepted.append((recipient, result))
-				continue
-			failure = result.failure_code or result.outcome
+			valid.setdefault(phone, recipient)
+			continue
 		failures.append(failure)
 		# Status and failure code only: never a number, the text or a credential.
+		_log(f"SMS through the send_sms hook not sent: {failure}")
+	# One request for every valid number: 8028 answers each with its own sms_id.
+	for recipient, result in zip(valid.values(), sms8028.send_batch(cfg, list(valid), text), strict=True):
+		if result.outcome == "sent":
+			accepted.append((recipient, result))
+			continue
+		failure = result.failure_code or result.outcome
+		failures.append(failure)
 		_log(f"SMS through the send_sms hook not sent: {failure}")
 
 	for recipient, result in accepted:
