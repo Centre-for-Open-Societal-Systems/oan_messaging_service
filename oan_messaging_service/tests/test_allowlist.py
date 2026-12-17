@@ -64,9 +64,20 @@ class TestAllowlist(unittest.TestCase):
 		}
 		sent_calls = []
 
-		def fake_send(_cfg, phone, text):
-			sent_calls.append((phone, text))
-			return SimpleNamespace(outcome="sent", failure_code=None)
+		def fake_send_batch(_cfg, phones, text):
+			if phones:
+				sent_calls.append((list(phones), text))
+			return [
+				SimpleNamespace(
+					outcome="sent",
+					failure_code=None,
+					provider_message_id="msg-1",
+					status="http_200",
+					pushed_at="2026-01-01 00:00:00",
+					response_ms=12,
+				)
+				for _ in phones
+			]
 
 		with (
 			p1,
@@ -74,7 +85,7 @@ class TestAllowlist(unittest.TestCase):
 			patch.object(sms_hook, "enabled", return_value=True),
 			patch.object(sms_hook, "settings", return_value=cfg),
 			patch.object(sms_hook, "_write_sms_log"),
-			patch.object(sms_hook.sms8028, "send", side_effect=fake_send),
+			patch.object(sms_hook.sms8028, "send_batch", side_effect=fake_send_batch),
 		):
 			with self.assertRaises(sms_hook.SmsNotSent) as ctx:
 				sms_hook.send_sms("0999887766", "Hello", success_msg=False)
@@ -82,7 +93,7 @@ class TestAllowlist(unittest.TestCase):
 			self.assertEqual(sent_calls, [])
 
 			sms_hook.send_sms("+251911223344", "Hello", success_msg=False)
-			self.assertEqual(sent_calls, [("+251911223344", "Hello")])
+			self.assertEqual(sent_calls, [(["+251911223344"], "Hello")])
 
 	def test_queue_sms_blocks_unlisted_number(self):
 		p1, p2 = _mock_ethiopia()

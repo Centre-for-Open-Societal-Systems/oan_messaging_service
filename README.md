@@ -48,12 +48,12 @@ from oan_messaging_service.api import queue_sms
 queue_sms(
 	recipient=farmer.mobile_no,
 	text=_("Your loan application {0} was received.").format(name),
-	purpose="transactional",  # or "alert", "broadcast"
+	purpose="transactional",          # or "alert", "broadcast"
 	source_reference=f"loan-app:{name}:received",
 	reference_doctype="A2C Loan Application",
 	reference_name=name,
 	event="received",
-	dispatch="background",  # default; or "scheduler"
+	dispatch="background",            # default; or "scheduler"
 	queue="short",  # worker queue for "background": "short", "default" or "long"
 )
 ```

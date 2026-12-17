@@ -179,7 +179,6 @@ def _dispatch_sms(cfg: dict[str, Any], limit: int) -> int:
 		if not rows:  # each row at most once per run
 			break
 		groups: dict[str, list] = {}
-		deferred: set[str] = set()
 		for row in rows:
 			attempts = cint(row.attempts) + 1
 			if row.expires_at and row.expires_at <= now_datetime():
@@ -189,6 +188,7 @@ def _dispatch_sms(cfg: dict[str, Any], limit: int) -> int:
 					row.name,
 					{"status": "Failed", "failure_code": "expired_before_send"},
 					attempts,
+					commit=False,
 				)
 			elif not is_recipient_allowed(row.recipient, cfg):
 				_save(
@@ -197,6 +197,7 @@ def _dispatch_sms(cfg: dict[str, Any], limit: int) -> int:
 					row.name,
 					{"status": "Failed", "failure_code": "recipient_not_allowed"},
 					attempts,
+					commit=False,
 				)
 			else:
 				groups.setdefault(row.text, []).append(row)
@@ -212,8 +213,8 @@ def _dispatch_sms(cfg: dict[str, Any], limit: int) -> int:
 				_save(SMS_LOG, "oan_", row.name, update, attempts, commit=False)
 		# One commit per request: it releases the rows' locks and records every outcome together.
 		frappe.db.commit()  # nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit
-		seen.update(r.name for r in rows if r.name not in deferred)
-		runs += len(rows) - len(deferred)
+		seen.update(r.name for r in rows)
+		runs += len(rows)
 	return runs
 
 
