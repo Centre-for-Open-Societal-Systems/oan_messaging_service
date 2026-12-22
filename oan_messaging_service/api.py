@@ -16,6 +16,7 @@ import hmac
 import json
 import re
 from datetime import datetime
+from functools import partial
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -173,61 +174,24 @@ def queue_sms(
 	if channel not in CHANNELS:
 		_log(f"message not queued ({reference_doctype} {reference_name} {event}): unknown channel")
 		return None
-	if channel == "Telegram":
-		if confidential:
-			_log(f"Telegram message not queued ({reference_doctype} {reference_name} {event}): confidential")
-			return None
-		return _queue_telegram(
-			recipient,
-			text,
-			purpose,
-			source_reference,
-			reply_markup,
-			reference_doctype,
-			reference_name,
-			event,
-			language,
-			expires_at,
-			dispatch,
-			queue,
-		)
 	if confidential:
-		send_confidential_sms(recipient=recipient, text=text)
+		if channel == "SMS":
+			send_confidential_sms(recipient=recipient, text=text)
+		else:
+			_log(f"{channel} message not queued ({reference_doctype} {reference_name} {event}): confidential")
 		return None
+	queue_one = _queue_one if channel == "SMS" else partial(_queue_one_telegram, reply_markup=reply_markup)
+	args = (text, purpose, source_reference, reference_doctype, reference_name, event, language, expires_at)
 	if isinstance(recipient, list | tuple):
 		# One dispatch job for the whole list, not one per recipient.
 		names = [
-			_queue_one(
-				r,
-				text,
-				purpose,
-				source_reference,
-				reference_doctype,
-				reference_name,
-				event,
-				language,
-				expires_at,
-				"scheduler" if dispatch == "background" else dispatch,
-				queue,
-			)
+			queue_one(r, *args, "scheduler" if dispatch == "background" else dispatch, queue)
 			for r in recipient
 		]
 		if dispatch == "background" and any(names):
 			_enqueue_dispatch(queue)
 		return names
-	return _queue_one(
-		recipient,
-		text,
-		purpose,
-		source_reference,
-		reference_doctype,
-		reference_name,
-		event,
-		language,
-		expires_at,
-		dispatch,
-		queue,
-	)
+	return queue_one(recipient, *args, dispatch, queue)
 
 
 def _enqueue_dispatch(queue: str) -> None:
@@ -344,65 +308,11 @@ def queue_telegram(
 	)
 
 
-def _queue_telegram(
-	chat_id,
-	text,
-	purpose,
-	source_reference,
-	reply_markup,
-	reference_doctype,
-	reference_name,
-	event,
-	language,
-	expires_at,
-	dispatch,
-	queue,
-):
-	"""One chat id returns its OAN Message name, or None; a list returns one entry per chat."""
-	if isinstance(chat_id, list | tuple):
-		# One dispatch job for the whole list, not one per chat.
-		names = [
-			_queue_one_telegram(
-				c,
-				text,
-				purpose,
-				source_reference,
-				reply_markup,
-				reference_doctype,
-				reference_name,
-				event,
-				language,
-				expires_at,
-				"scheduler" if dispatch == "background" else dispatch,
-				queue,
-			)
-			for c in chat_id
-		]
-		if dispatch == "background" and any(names):
-			_enqueue_dispatch(queue)
-		return names
-	return _queue_one_telegram(
-		chat_id,
-		text,
-		purpose,
-		source_reference,
-		reply_markup,
-		reference_doctype,
-		reference_name,
-		event,
-		language,
-		expires_at,
-		dispatch,
-		queue,
-	)
-
-
 def _queue_one_telegram(
 	chat_id,
 	text,
 	purpose,
 	source_reference,
-	reply_markup,
 	reference_doctype,
 	reference_name,
 	event,
@@ -410,6 +320,8 @@ def _queue_one_telegram(
 	expires_at,
 	dispatch,
 	queue,
+	*,
+	reply_markup=None,
 ) -> str | None:
 	"""Queue one Telegram message; returns the OAN Message name, or None. Never raises."""
 	try:
