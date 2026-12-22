@@ -4,7 +4,8 @@
   **SMS Log** row each, never raises; a background job right after commit or the scheduler, like
   Email Queue); with ``confidential=True`` it sends at once, stores no text and raises on failure
   (OTPs, secrets). ``send_confidential_sms`` is the same confidential call.
-* ``queue_telegram``: queue one Telegram message to **OAN Message**. Never raises.
+  ``channel="Telegram"`` queues one message to a chat id the same way (to **OAN Message**).
+* ``queue_telegram``: the same as ``queue_sms(channel="Telegram")``, kept for existing callers.
 * ``messages_for``: delivery state of every message about one business record.
 * ``sms_status``: the 8028 delivery callback (guest endpoint, checked by a shared secret).
 """
@@ -15,6 +16,7 @@ import hmac
 import json
 import re
 from datetime import datetime
+from functools import partial
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -34,6 +36,8 @@ PURPOSES = frozenset({"transactional", "alert", "broadcast"})
 DISPATCH_MODES = frozenset({"background", "scheduler"})
 #: Background queues the dispatch job can run on (the worker queues Frappe starts by default).
 QUEUES = frozenset({"short", "default", "long"})
+CHANNELS = frozenset({"SMS", "Telegram"})
+_TELEGRAM_MAX_UNITS = 4096
 _SOURCE_REF = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 #: What 8028 reports in its delivery callbacks, as an SMS Log ``oan_status``.
 _CALLBACK_STATUS = {"delivered": "Delivered", "rejected": "Failed"}
@@ -128,7 +132,7 @@ def _purpose_problem(purpose: str, source_reference: str) -> str | None:
 
 def queue_sms(
 	*,
-	recipient: str | list[str] | None,
+	recipient: str | int | list[str | int] | None,
 	text: str,
 	purpose: str | None = None,
 	source_reference: str | None = None,
@@ -140,8 +144,15 @@ def queue_sms(
 	dispatch: str = "background",
 	queue: str = "short",
 	confidential: bool = False,
+	channel: str = "SMS",
+	reply_markup: dict | None = None,
 ) -> str | list[str | None] | None:
 	"""The one way to send an SMS: to one number or a list, queued or confidential.
+
+	``channel="Telegram"`` queues the same way to a chat id (or a list of them) that has started
+	the bot: the text is at most 4096 UTF-16 units, ``reply_markup`` is a Bot API reply markup
+	sent as it is, and ``confidential`` does not apply. Telegram never reports delivery, so a
+	sent message stays _Sent_. Everything else below holds for both channels.
 
 	**Queued** (default): one SMS Log row per recipient; returns its name, or None (disabled,
 	invalid or failed), and for a list one entry per recipient. The text is stored until the
@@ -160,43 +171,27 @@ def queue_sms(
 	queued the message for every recipient, and returns None. Only ``recipient`` and ``text``
 	are used.
 	"""
-	if confidential:
-		send_confidential_sms(recipient=recipient, text=text)
+	if channel not in CHANNELS:
+		_log(f"message not queued ({reference_doctype} {reference_name} {event}): unknown channel")
 		return None
+	if confidential:
+		if channel == "SMS":
+			send_confidential_sms(recipient=recipient, text=text)
+		else:
+			_log(f"{channel} message not queued ({reference_doctype} {reference_name} {event}): confidential")
+		return None
+	queue_one = _queue_one if channel == "SMS" else partial(_queue_one_telegram, reply_markup=reply_markup)
+	args = (text, purpose, source_reference, reference_doctype, reference_name, event, language, expires_at)
 	if isinstance(recipient, list | tuple):
 		# One dispatch job for the whole list, not one per recipient.
 		names = [
-			_queue_one(
-				r,
-				text,
-				purpose,
-				source_reference,
-				reference_doctype,
-				reference_name,
-				event,
-				language,
-				expires_at,
-				"scheduler" if dispatch == "background" else dispatch,
-				queue,
-			)
+			queue_one(r, *args, "scheduler" if dispatch == "background" else dispatch, queue)
 			for r in recipient
 		]
 		if dispatch == "background" and any(names):
 			_enqueue_dispatch(queue)
 		return names
-	return _queue_one(
-		recipient,
-		text,
-		purpose,
-		source_reference,
-		reference_doctype,
-		reference_name,
-		event,
-		language,
-		expires_at,
-		dispatch,
-		queue,
-	)
+	return queue_one(recipient, *args, dispatch, queue)
 
 
 def _enqueue_dispatch(queue: str) -> None:
@@ -292,22 +287,60 @@ def queue_telegram(
 	event: str | None = None,
 	language: str | None = None,
 	expires_at: datetime | None = None,
+	dispatch: str = "background",
+	queue: str = "short",
 ) -> str | None:
-	"""Queue one Telegram message to a chat that has started the bot; same contract as ``queue_sms``.
+	"""``queue_sms(channel="Telegram")`` for one chat; kept for existing callers."""
+	return queue_sms(
+		recipient=chat_id,
+		text=text,
+		purpose=purpose,
+		source_reference=source_reference,
+		reply_markup=reply_markup,
+		reference_doctype=reference_doctype,
+		reference_name=reference_name,
+		event=event,
+		language=language,
+		expires_at=expires_at,
+		dispatch=dispatch,
+		queue=queue,
+		channel="Telegram",
+	)
 
-	The text is at most 4096 UTF-16 units. ``reply_markup`` is a Bot API reply markup object
-	(for example a custom keyboard), sent as it is. Telegram never reports delivery, so a sent
-	message stays _Sent_.
-	"""
+
+def _queue_one_telegram(
+	chat_id,
+	text,
+	purpose,
+	source_reference,
+	reference_doctype,
+	reference_name,
+	event,
+	language,
+	expires_at,
+	dispatch,
+	queue,
+	*,
+	reply_markup=None,
+) -> str | None:
+	"""Queue one Telegram message; returns the OAN Message name, or None. Never raises."""
 	try:
 		if not enabled("Telegram"):
 			return None
 		problem = (
 			"chat_id is not a number"
 			if not str(chat_id or "").lstrip("-").isdigit()
-			else _purpose_problem(purpose, source_reference)
+			else _purpose_problem(purpose or "", source_reference or "")
+			or (f"queue must be one of {sorted(QUEUES)}" if queue not in QUEUES else None)
 			or (
-				"text is empty or too long" if not text or len(text.encode("utf-16-le")) // 2 > 4096 else None
+				f"dispatch must be one of {sorted(DISPATCH_MODES)}"
+				if dispatch not in DISPATCH_MODES
+				else None
+			)
+			or (
+				"text is empty or too long"
+				if not text or len(text.encode("utf-16-le")) // 2 > _TELEGRAM_MAX_UNITS
+				else None
 			)
 		)
 		return _insert(
@@ -316,6 +349,8 @@ def queue_telegram(
 			text,
 			expires_at,
 			problem,
+			dispatch,
+			queue,
 			purpose=purpose,
 			source_reference=source_reference,
 			reply_markup=json.dumps(reply_markup) if reply_markup else None,
