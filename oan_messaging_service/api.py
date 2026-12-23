@@ -5,6 +5,7 @@
   Email Queue); with ``confidential=True`` it sends at once, stores no text and raises on failure
   (OTPs, secrets). ``send_confidential_sms`` is the same confidential call.
   ``channel="Telegram"`` queues one message to a chat id the same way (to **OAN Message**).
+  ``by="phone"`` sends Telegram to phone numbers through the pulled links (``chat_links``).
 * ``queue_telegram``: the same as ``queue_sms(channel="Telegram")``, kept for existing callers.
 * ``messages_for``: delivery state of every message about one business record.
 * ``sms_status``: the 8028 delivery callback (guest endpoint, checked by a shared secret).
@@ -23,6 +24,7 @@ from zoneinfo import ZoneInfo
 import frappe
 from frappe.utils import get_datetime, get_system_timezone, now_datetime, nowdate
 
+from . import chat_links
 from .gateways.sms8028 import EAT
 from .outbox import DOCTYPE, SMS_LOG, enabled, settings
 from .sms import MAX_PARTS, clean_mobile, fits_sms, is_recipient_allowed
@@ -146,6 +148,7 @@ def queue_sms(
 	confidential: bool = False,
 	channel: str = "SMS",
 	reply_markup: dict | None = None,
+	by: str = "recipient",
 ) -> str | list[str | None] | None:
 	"""The one way to send an SMS: to one number or a list, queued or confidential.
 
@@ -153,6 +156,11 @@ def queue_sms(
 	the bot: the text is at most 4096 UTF-16 units, ``reply_markup`` is a Bot API reply markup
 	sent as it is, and ``confidential`` does not apply. Telegram never reports delivery, so a
 	sent message stays _Sent_. Everything else below holds for both channels.
+
+	``by="phone"`` (Telegram only) takes phone numbers as ``recipient`` and messages the chat of each
+	linked person (see ``chat_links``): none for a number that is invalid or not linked (that entry is
+	``None``, and nothing is sent by SMS instead), every chat when several hold the number, in which
+	case the entry is the name of the first message.
 
 	**Queued** (default): one SMS Log row per recipient; returns its name, or None (disabled,
 	invalid or failed), and for a list one entry per recipient. The text is stored until the
@@ -171,8 +179,12 @@ def queue_sms(
 	queued the message for every recipient, and returns None. Only ``recipient`` and ``text``
 	are used.
 	"""
-	if channel not in CHANNELS:
-		_log(f"message not queued ({reference_doctype} {reference_name} {event}): unknown channel")
+	if (
+		channel not in CHANNELS
+		or by not in ("recipient", "phone")
+		or (by == "phone" and channel != "Telegram")
+	):
+		_log(f"message not queued ({reference_doctype} {reference_name} {event}): unknown channel or by")
 		return None
 	if confidential:
 		if channel == "SMS":
@@ -182,16 +194,17 @@ def queue_sms(
 		return None
 	queue_one = _queue_one if channel == "SMS" else partial(_queue_one_telegram, reply_markup=reply_markup)
 	args = (text, purpose, source_reference, reference_doctype, reference_name, event, language, expires_at)
-	if isinstance(recipient, list | tuple):
-		# One dispatch job for the whole list, not one per recipient.
-		names = [
-			queue_one(r, *args, "scheduler" if dispatch == "background" else dispatch, queue)
-			for r in recipient
-		]
-		if dispatch == "background" and any(names):
-			_enqueue_dispatch(queue)
-		return names
-	return queue_one(recipient, *args, dispatch, queue)
+	many = isinstance(recipient, list | tuple)
+	recipients = list(recipient) if many else [recipient]
+	groups = chat_links.chats_for(recipients) if by == "phone" else [[r] for r in recipients]
+	# One dispatch job for the whole batch, not one per message.
+	batch = many or by == "phone"
+	mode = "scheduler" if batch and dispatch == "background" else dispatch
+	names = [[queue_one(r, *args, mode, queue) for r in group] for group in groups]
+	if mode != dispatch and any(any(group) for group in names):
+		_enqueue_dispatch(queue)
+	firsts = [next((n for n in group if n), None) for group in names]
+	return firsts if many else firsts[0]
 
 
 def _enqueue_dispatch(queue: str) -> None:

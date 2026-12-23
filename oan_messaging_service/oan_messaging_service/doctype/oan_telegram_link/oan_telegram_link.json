@@ -1,0 +1,74 @@
+{
+ "actions": [],
+ "creation": "2026-12-23 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-23 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "OAN Messaging Service",
+ "owner": "Administrator",
+ "states": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "name": "OAN Telegram Link",
+ "autoname": "field:link_key",
+ "naming_rule": "By fieldname",
+ "in_create": 1,
+ "track_changes": 0,
+ "description": "A phone fingerprint and the Telegram chat that can be messaged for it, pulled from the OAN Campaigns site that runs the bot. Rows for people who stopped or unlinked are removed on the next pull.",
+ "field_order": [
+  "link_key",
+  "phone_fp",
+  "chat_id",
+  "kind",
+  "source_updated_at",
+  "seen_at"
+ ],
+ "fields": [
+  {
+   "fieldname": "link_key",
+   "fieldtype": "Data",
+   "label": "Link Key",
+   "reqd": 1,
+   "unique": 1,
+   "description": "SHA-256 of phone fingerprint and chat id"
+  },
+  {
+   "fieldname": "phone_fp",
+   "fieldtype": "Data",
+   "label": "Phone Fingerprint",
+   "reqd": 1,
+   "index": 1
+  },
+  {
+   "fieldname": "chat_id",
+   "fieldtype": "Password",
+   "label": "Chat ID",
+   "reqd": 1
+  },
+  {
+   "fieldname": "kind",
+   "fieldtype": "Data",
+   "label": "Kind"
+  },
+  {
+   "fieldname": "source_updated_at",
+   "fieldtype": "Data",
+   "label": "Updated At (source)"
+  },
+  {
+   "fieldname": "seen_at",
+   "fieldtype": "Datetime",
+   "label": "Last Seen In A Pull",
+   "index": 1
+  }
+ ],
+ "permissions": [
+  {
+   "read": 1,
+   "role": "System Manager"
+  }
+ ]
+}
