@@ -28,6 +28,12 @@
   "telegram_section",
   "telegram_bot_token",
   "telegram_api_url",
+  "telegram_phone_section",
+  "chat_link_source_url",
+  "chat_link_api_key",
+  "chat_link_api_secret",
+  "phone_lookup_key",
+  "chat_link_cursor",
   "max_attempts",
   "sms_batch_size",
   "content_retention_days"
@@ -111,6 +117,42 @@
    "label": "Bot API URL",
    "default": "https://api.telegram.org",
    "description": "Only change it for a local Bot API server."
+  },
+  {
+   "fieldname": "telegram_phone_section",
+   "fieldtype": "Section Break",
+   "label": "Telegram by phone number",
+   "description": "Send Telegram to phone numbers: this site pulls the phone-to-chat links from the OAN Campaigns site that runs the bot (GET /api/v1/bot/chat-links)"
+  },
+  {
+   "fieldname": "chat_link_source_url",
+   "fieldtype": "Data",
+   "label": "Chat Link Source URL",
+   "description": "Base URL of the OAN Campaigns site, e.g. https://campaigns.example.com"
+  },
+  {
+   "fieldname": "chat_link_api_key",
+   "fieldtype": "Password",
+   "label": "Chat Link API Key",
+   "description": "API key of a Frappe user on the campaigns site with the Chat Link Reader role"
+  },
+  {
+   "fieldname": "chat_link_api_secret",
+   "fieldtype": "Password",
+   "label": "Chat Link API Secret"
+  },
+  {
+   "fieldname": "phone_lookup_key",
+   "fieldtype": "Password",
+   "label": "Phone Lookup Key",
+   "description": "The same value as Bot Contact Ref Key in OAN Campaigns Settings; phone numbers are matched by an HMAC under it"
+  },
+  {
+   "fieldname": "chat_link_cursor",
+   "fieldtype": "Data",
+   "label": "Chat Link Cursor",
+   "read_only": 1,
+   "hidden": 1
   },
   {
    "fieldname": "max_attempts",

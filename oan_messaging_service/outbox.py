@@ -42,6 +42,9 @@ PASSWORDS = (
 	"callback_secret",
 	"callback_secret_previous",
 	"telegram_bot_token",
+	"chat_link_api_key",
+	"chat_link_api_secret",
+	"phone_lookup_key",
 )
 
 
@@ -55,6 +58,7 @@ def settings() -> dict[str, Any]:
 			"client_cert",
 			"ca_cert",
 			"telegram_api_url",
+			"chat_link_source_url",
 			"send_to_all_numbers",
 			"allowed_recipients",
 		)

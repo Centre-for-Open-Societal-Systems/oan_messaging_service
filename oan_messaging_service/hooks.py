@@ -22,7 +22,13 @@ scheduler_events = {
 		# Picks up rows left Queued (dispatch="scheduler"), retries, and any background job
 		# that was lost. A no-op until OAN Messaging Settings is enabled and configured.
 		"* * * * *": ["oan_messaging_service.outbox.dispatch_queued"],
+		# Pulls the phone-to-chat links for Telegram by phone number; a no-op until configured.
+		"*/5 * * * *": ["oan_messaging_service.chat_links.sync"],
 	},
 	# Privacy: clear text and mask recipients of finished rows after the retention period.
-	"daily": ["oan_messaging_service.outbox.purge_content"],
+	"daily": [
+		"oan_messaging_service.outbox.purge_content",
+		# Walks every link, so ones that were deleted at the source are dropped here too.
+		"oan_messaging_service.chat_links.sync_full",
+	],
 }
