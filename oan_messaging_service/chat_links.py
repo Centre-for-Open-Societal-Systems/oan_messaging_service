@@ -1,9 +1,9 @@
 """Telegram by phone number: the phone-to-chat links, pulled from the OAN Campaigns site that runs the bot.
 
-Campaigns serves them at ``GET /api/v1/bot/chat-links`` as a phone fingerprint (an HMAC, never the
-number) and a chat id. This site keeps them in **OAN Telegram Link** and matches a phone by the same
-HMAC. ``sync`` pulls what changed, ``sync_full`` walks every link and drops the ones gone from the
-source. A person who stopped, was unlinked or is unreachable has no row.
+Campaigns serves them at ``GET /v1/bot/chat-links`` on their API gateway as a phone fingerprint (an
+HMAC, never the number) and a chat id. This site keeps them in **OAN Telegram Link** and matches a phone
+by the same HMAC. ``sync`` pulls what changed, ``sync_full`` walks every link and drops the ones gone
+from the source. A person who stopped, was unlinked or is unreachable has no row.
 """
 
 from __future__ import annotations
@@ -22,7 +22,8 @@ from .outbox import SETTINGS, settings
 from .sms import clean_mobile
 
 DOCTYPE = "OAN Telegram Link"
-PATH = "/api/v1/bot/chat-links"
+# The gateway path: APISIX serves /v1/... and rewrites it to Frappe's /api/v1/...
+PATH = "/v1/bot/chat-links"
 PAGE_SIZE = 500
 TIMEOUT = (5, 30)
 #: A phone with no link makes at most one extra pull per this many seconds.
