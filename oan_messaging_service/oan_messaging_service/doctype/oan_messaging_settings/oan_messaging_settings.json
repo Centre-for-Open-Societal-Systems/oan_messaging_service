@@ -124,13 +124,13 @@
    "fieldname": "telegram_phone_section",
    "fieldtype": "Section Break",
    "label": "Telegram by phone number",
-   "description": "Send Telegram to phone numbers: this site pulls the phone-to-chat links from the OAN Campaigns site that runs the bot (GET /api/v1/bot/chat-links)"
+   "description": "Send Telegram to phone numbers: this site pulls the phone-to-chat links from the OAN Campaigns site that runs the bot (GET /v1/bot/chat-links through their API gateway)"
   },
   {
    "fieldname": "chat_link_source_url",
    "fieldtype": "Data",
    "label": "Chat Link Source URL",
-   "description": "Base URL of the OAN Campaigns site, e.g. https://campaigns.example.com",
+   "description": "Base URL of the OAN Campaigns API on its API gateway (not the desk host), e.g. https://campaigns-service.example.com",
    "permlevel": 1
   },
   {
