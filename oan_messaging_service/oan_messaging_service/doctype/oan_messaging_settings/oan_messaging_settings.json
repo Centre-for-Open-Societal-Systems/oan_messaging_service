@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-25 13:00:00.000000",
+ "modified": "2026-12-25 14:00:00.000000",
  "modified_by": "Administrator",
  "module": "OAN Messaging Service",
  "owner": "Administrator",
@@ -48,8 +48,7 @@
    "fieldname": "base_url",
    "fieldtype": "Data",
    "label": "8028 Base URL",
-   "description": "https URL of the 8028 SMS API, no query.",
-   "permlevel": 1
+   "description": "https URL of the 8028 SMS API, no query."
   },
   {
    "fieldname": "client_secret",
@@ -117,8 +116,7 @@
    "fieldtype": "Data",
    "label": "Bot API URL",
    "default": "https://api.telegram.org",
-   "description": "Only change it for a local Bot API server.",
-   "permlevel": 1
+   "description": "Only change it for a local Bot API server."
   },
   {
    "fieldname": "telegram_phone_section",
@@ -130,8 +128,7 @@
    "fieldname": "chat_link_source_url",
    "fieldtype": "Data",
    "label": "Chat Link Source URL",
-   "description": "Base URL of the OAN Campaigns API on its API gateway (not the desk host), e.g. https://campaigns-service.example.com",
-   "permlevel": 1
+   "description": "Base URL of the OAN Campaigns API on its API gateway (not the desk host), e.g. https://campaigns-service.example.com"
   },
   {
    "fieldname": "chat_link_api_key",
@@ -185,23 +182,6 @@
    "write": 1,
    "create": 1,
    "role": "System Manager"
-  },
-  {
-   "permlevel": 1,
-   "read": 1,
-   "role": "System Manager",
-   "write": 1
-  },
-  {
-   "create": 1,
-   "read": 1,
-   "role": "OAN Integration Admin",
-   "write": 1
-  },
-  {
-   "permlevel": 1,
-   "read": 1,
-   "role": "OAN Integration Admin"
   }
  ],
  "description": "Connection to the 8028 SMS gateway and the Telegram bot for this site.",
