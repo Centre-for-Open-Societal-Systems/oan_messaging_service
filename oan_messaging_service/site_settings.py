@@ -10,6 +10,8 @@ from frappe import _
 
 SETTINGS_DOCTYPE = "OAN Messaging Settings"
 SETTINGS_ENV = "OAN_MESSAGING_SETTINGS"
+#: Desk access, and write on `OAN Messaging Settings` except its endpoint URLs.
+INTEGRATION_ADMIN_ROLE = "OAN Integration Admin"
 #: Secrets come from their own variables, so they can be read from a Secret and not from the JSON.
 SECRET_ENVS = {
 	"client_secret": "OAN_MESSAGING_CLIENT_SECRET",
@@ -19,6 +21,43 @@ SECRET_ENVS = {
 }
 
 
+def sync_integration_admin():
+	"""Create the user that holds only the integration admin role, from $OAN_MESSAGING_ADMIN_EMAIL and
+	$OAN_MESSAGING_ADMIN_PASSWORD.
+
+	Skipped when either is empty. An existing user keeps its password, so a password changed in the
+	Desk survives an upgrade. An account that holds any other role is left alone.
+	"""
+	email = (os.environ.get("OAN_MESSAGING_ADMIN_EMAIL") or "").strip().lower()
+	password = os.environ.get("OAN_MESSAGING_ADMIN_PASSWORD")
+	if not email or not password:
+		frappe.logger("oan_messaging_service").info(
+			"Integration admin user: no email and password given, skipped"
+		)
+		return
+	if not frappe.db.exists("User", email):
+		user = frappe.get_doc(
+			{
+				"doctype": "User",
+				"email": email,
+				"first_name": "Integration Admin",
+				"send_welcome_email": 0,
+				"new_password": password,
+				"roles": [{"role": INTEGRATION_ADMIN_ROLE}],
+			}
+		)
+		user.insert(ignore_permissions=True)
+		frappe.logger("oan_messaging_service").info(f"Integration admin user {email} created")
+		return
+	roles = set(frappe.get_all("Has Role", {"parent": email, "parenttype": "User"}, pluck="role"))
+	if email in ("administrator", "guest") or roles - {INTEGRATION_ADMIN_ROLE}:
+		frappe.logger("oan_messaging_service").info(
+			f"Integration admin user: {email} already holds other roles, left unchanged"
+		)
+	elif not roles:
+		frappe.get_doc("User", email).add_roles(INTEGRATION_ADMIN_ROLE)
+
+
 def sync_settings() -> None:
 	"""Set `OAN Messaging Settings` from $OAN_MESSAGING_SETTINGS (a JSON map) and the secret variables.
 
@@ -26,6 +65,7 @@ def sync_settings() -> None:
 	$OAN_MESSAGING_TELEGRAM_BOT_TOKEN. Empty values are
 	skipped, so a field left out or a missing secret keeps what the DB has.
 	"""
+	sync_integration_admin()
 	values = {
 		fieldname: value
 		for fieldname, value in json.loads(os.environ.get(SETTINGS_ENV) or "{}").items()
