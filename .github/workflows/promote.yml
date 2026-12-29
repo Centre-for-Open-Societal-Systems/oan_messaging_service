@@ -1,0 +1,179 @@
+name: Promote branch
+on:
+  workflow_dispatch:
+    inputs:
+      pull_request_number:
+        description: Pull request number to promote
+        required: true
+        type: string
+permissions:
+  contents: write
+  pull-requests: read
+  actions: read
+  checks: read
+  statuses: read
+concurrency:
+  group: promote-${{ github.repository }}
+  cancel-in-progress: false
+jobs:
+  promote:
+    name: promote-branch (manual button)
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      PROMOTION_PR: ${{ inputs.pull_request_number }}
+      PROMOTION_PAIRS: develop:staging staging:main
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check and promote pull request
+        shell: python
+        run: |
+          """Promote an open, checked pull request by moving its target ref to its head."""
+          import json, os, re, subprocess, sys, time
+
+
+          GREEN = {"success", "neutral", "skipped"}
+          GH = json.loads(os.environ.get("GH_COMMAND", '["gh"]'))
+
+
+          class Refusal(Exception):
+              pass
+
+
+          def gh(*args, payload=None):
+              command = [*GH, "api", *args, *(["--input", "-"] if payload is not None else [])]
+              result = subprocess.run(command, input=None if payload is None else json.dumps(payload),
+                                      text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+              if result.returncode:
+                  raise RuntimeError(result.stderr.strip() or "GitHub API request failed")
+              return json.loads(result.stdout) if result.stdout.strip() else None
+
+
+          def pages(path):
+              return gh("--paginate", "--slurp", path)
+
+
+          def items(path, key):
+              return [entry for page in pages(path) for entry in page.get(key, [])]
+
+
+          def array_items(path):
+              return [entry for page in pages(path) for entry in page]
+
+
+          def safe_title(title):
+              return json.dumps(str(title), ensure_ascii=True)
+
+
+          def first_line(error):
+              return safe_title((str(error).splitlines() or [type(error).__name__])[0])
+
+
+          def main():
+              number = os.environ.get("PROMOTION_PR", "")
+              if not re.fullmatch(r"[0-9]+", number, flags=re.ASCII):
+                  raise Refusal("The pull request number must contain digits only.")
+              repo = os.environ["GITHUB_REPOSITORY"]
+              prefix = f"repos/{repo}"
+              pr = gh(f"{prefix}/pulls/{number}")
+              head_ref = pr.get("head", {}).get("ref", "unknown")
+              base_ref = pr.get("base", {}).get("ref", "unknown")
+              branch_pair = f"{head_ref} -> {base_ref}"
+              if pr.get("state") != "open" or pr.get("draft"):
+                  raise Refusal(f"Pull request {safe_title(branch_pair)} must be open and ready for review.")
+              if (pr.get("head", {}).get("repo") or {}).get("full_name") != repo:
+                  raise Refusal(f"Pull request {safe_title(branch_pair)} has a head outside this repository.")
+              allowed = {tuple(pair.split(":")) for pair in os.environ["PROMOTION_PAIRS"].split()}
+              if (head_ref, base_ref) not in allowed:
+                  raise Refusal(f"The pull request branch pair {safe_title(branch_pair)} is not allowed.")
+              head_sha = pr["head"]["sha"]
+              runs = items(f"{prefix}/actions/runs?head_sha={head_sha}&per_page=100", "workflow_runs")
+              runs = [{**run, "path": run.get("path", "").split("@", 1)[0]} for run in runs
+                      if run.get("head_sha") == head_sha
+                      and run.get("path", "").split("@", 1)[0] != ".github/workflows/promote.yml"]
+              latest_runs = {}
+              for run in runs:
+                  key = (run.get("path", ""), run.get("event", ""))
+                  if key not in latest_runs or run["id"] > latest_runs[key]["id"]:
+                      latest_runs[key] = run
+              checks = items(f"{prefix}/commits/{head_sha}/check-runs?per_page=100", "check_runs")
+              checks = [run for run in checks if (run.get("app") or {}).get("slug") != "github-actions"]
+              latest_checks = {}
+              for run in checks:
+                  key = ((run.get("app") or {}).get("slug", ""), run["name"])
+                  if key not in latest_checks or run["id"] > latest_checks[key]["id"]:
+                      latest_checks[key] = run
+              statuses = array_items(f"{prefix}/commits/{head_sha}/statuses?per_page=100")
+              latest_statuses = {}
+              for status in statuses:
+                  if status["context"] not in latest_statuses or status["id"] > latest_statuses[status["context"]]["id"]:
+                      latest_statuses[status["context"]] = status
+              if not latest_runs and not latest_checks and not latest_statuses:
+                  raise Refusal(f"The pull request head for {safe_title(branch_pair)} has no checks or commit statuses.")
+              bad_runs = [run for run in latest_runs.values()
+                          if run.get("status") != "completed" or run.get("conclusion") not in GREEN]
+              bad_checks = [name for name, run in latest_checks.items() if run.get("conclusion") not in GREEN]
+              bad_statuses = [context for context, status in latest_statuses.items() if status.get("state") != "success"]
+              if bad_runs or bad_checks or bad_statuses:
+                  details = [f"workflow {safe_title(run.get('path'))} event {safe_title(run.get('event'))} is {safe_title(run.get('conclusion') or run.get('status'))}"
+                             for run in bad_runs]
+                  details += [f"check {safe_title((run.get('app') or {}).get('slug') or 'no app')} {safe_title(name)} is {safe_title(run.get('conclusion') or run.get('status'))}"
+                              for (_, name), run in latest_checks.items() if run.get("conclusion") not in GREEN]
+                  details += [f"status {safe_title(context)} is {safe_title(status.get('state'))}"
+                              for context, status in latest_statuses.items() if status.get("state") != "success"]
+                  raise Refusal(f"The latest results for {safe_title(branch_pair)} are not green: {', '.join(details)}.")
+
+              target = gh(f"{prefix}/git/ref/heads/{base_ref}")["object"]["sha"]
+              comparisons = pages(f"{prefix}/compare/{head_sha}...{target}?per_page=100")
+              ahead = max((page.get("ahead_by", 0) for page in comparisons), default=0)
+              commits = [commit for page in comparisons for commit in page.get("commits", [])]
+              if ahead:
+                  details = "; ".join(
+                      f"{commit['sha'][:7]} {safe_title(commit['commit'].get('message', '').splitlines()[0])}"
+                      for commit in commits)
+                  raise Refusal(f"The target branch for {safe_title(branch_pair)} has {ahead} commit(s) absent from the checked head: {details}.")
+
+              files = array_items(f"{prefix}/pulls/{number}/files?per_page=100")
+              changes_workflow = any(entry.get("filename", "").startswith(".github/workflows/") for entry in files)
+              current = gh(f"{prefix}/pulls/{number}")
+              if (current.get("state") != "open" or current.get("head", {}).get("sha") != head_sha
+                      or current.get("base", {}).get("ref") != base_ref):
+                  raise Refusal(f"The pull request for {safe_title(branch_pair)} changed after its checks; run promotion again.")
+              try:
+                  gh(f"{prefix}/git/refs/heads/{base_ref}", "--method", "PATCH", payload={"sha": head_sha, "force": False})
+              except RuntimeError as error:
+                  message = str(error).lower()
+                  if changes_workflow and "workflow" in message and any(word in message for word in ("permission", "refusing", "resource not accessible")):
+                      raise Refusal(f"GitHub refused to update a workflow file in {safe_title(branch_pair)}; this promotion has to be pushed by hand.")
+                  raise Refusal(f"GitHub refused to move {safe_title(branch_pair)}: {safe_title(str(error))}.")
+
+              try:
+                  for attempt in range(16):
+                      current = gh(f"{prefix}/pulls/{number}")
+                      if current.get("merged"):
+                          return f"Pull request #{number} was promoted and GitHub shows it as merged."
+                      if attempt < 15:
+                          time.sleep(2)
+              except Exception as error:
+                  raise Refusal(f"The target branch has moved to the checked head, but only merge confirmation failed: {first_line(error)}.")
+              raise Refusal(f"The target branch moved to the checked head, but GitHub did not show pull request #{number} as merged within 30 seconds.")
+
+
+          def finish(message, ok):
+              print(message)
+              summary = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary:
+                  with open(summary, "a", encoding="utf-8") as output:
+                      output.write(message + "\n")
+              return 0 if ok else 1
+
+
+          if __name__ == "__main__":
+              try:
+                  sys.exit(finish(main(), True))
+              except Refusal as error:
+                  sys.exit(finish(str(error), False))
+              except RuntimeError as error:
+                  sys.exit(finish(f"Promotion stopped after GitHub said {first_line(error)}.", False))
+              except Exception as error:
+                  sys.exit(finish(f"Promotion stopped with an unexpected {type(error).__name__} error.", False))
